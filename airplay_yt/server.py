@@ -145,10 +145,12 @@ class Session:
 
     def _fcup_finish(self):
         p = self._fcup_pending
-        _dump("video.m3u8", p["got"]["video"].decode())
+        _dump("video.m3u8",
+              fcup.expand_condensed(p["got"]["video"].decode()))
         has_audio = "audio" in p["want"]
         if has_audio:
-            _dump("audio.m3u8", p["got"]["audio"].decode())
+            _dump("audio.m3u8",
+                  fcup.expand_condensed(p["got"]["audio"].decode()))
         _dump("master.m3u8", fcup.local_master(has_audio))
         self._fcup_pending = None
         self.player.play(f"file://{HLS_DIR}/master.m3u8", p["start"])

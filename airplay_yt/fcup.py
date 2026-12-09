@@ -100,6 +100,42 @@ def _parse_attrs(text):
     return attrs
 
 
+def expand_condensed(text):
+    """Expand a YouTube #YT-EXT-CONDENSED-URL media playlist to real URLs.
+
+    Segment lines look like `s/<comp>/<comp>`; each component is prefixed
+    by the matching PARAMS name and the PREFIX replaced by BASE-URI/ —
+    UxPlay's adjust_yt_condensed_playlist.
+    """
+    meta = None
+    for line in text.splitlines():
+        if line.startswith("#YT-EXT-CONDENSED-URL:"):
+            meta = _parse_attrs(line.split(":", 1)[1])
+            break
+        if line.startswith("#EXTINF"):
+            break
+    if not meta:
+        return text
+    base = meta.get("BASE-URI", "")
+    params = meta.get("PARAMS", "").split(",")
+    prefix = meta.get("PREFIX", "")
+    if not base or not params or not prefix:
+        return text
+    out = []
+    for line in text.split("\n"):
+        if line.startswith(prefix):
+            comps = line[len(prefix):].split("/")
+            seg = base + "/" + "/".join(
+                f"{p}/{c}" for p, c in zip(params, comps))
+            rest = comps[len(params):]
+            if rest:
+                seg += "/" + "/".join(rest)
+            out.append(seg)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def local_master(audio_present):
     """Local master m3u8 referencing our expanded playlist files."""
     lines = ["#EXTM3U"]
