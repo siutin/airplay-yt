@@ -1,0 +1,15 @@
+[Unit]
+Description=airplay-yt AirPlay receiver (YouTube -> mpv)
+After=graphical-session.target network-online.target
+Wants=network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/airplay-yt
+ExecStart=/usr/bin/python3 -m airplay_yt
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

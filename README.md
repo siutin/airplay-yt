@@ -23,6 +23,16 @@ UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
 
 ## Run
 
+As a systemd user service (starts/stops with the graphical session,
+logs to journald):
+
+    cp contrib/airplay-yt.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now airplay-yt
+    journalctl --user -u airplay-yt -f   # logs
+
+Or manually:
+
     ./run.sh          # add -v for debug logging
 
 ## Config
