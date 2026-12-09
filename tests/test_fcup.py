@@ -63,3 +63,31 @@ def test_parse_attrs_quoted_comma():
     a = fcup._parse_attrs('URI="x,y",TYPE=AUDIO,DEFAULT=YES')
     assert a["URI"] == "x,y"
     assert a["DEFAULT"] == "YES"
+
+
+def test_expand_condensed():
+    text = (
+        '#EXTM3U\n'
+        '#YT-EXT-CONDENSED-URL:BASE-URI="https://cdn/x",'
+        'PARAMS="govp,gosq",PREFIX="s/"\n'
+        '#EXTINF:3.0,\n'
+        's/slices%3D0-99/0\n'
+        '#EXT-X-ENDLIST\n')
+    out = fcup.expand_condensed(text)
+    assert "https://cdn/x/govp/slices%3D0-99/gosq/0" in out
+    assert "s/slices" not in out
+
+
+def test_rewrite_master_keeps_only_chosen():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/au",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/au2"
+#EXT-X-STREAM-INF:BANDWIDTH=100,AUDIO="a"
+mlhls://h/v1
+#EXT-X-STREAM-INF:BANDWIDTH=200,AUDIO="a"
+mlhls://h/v2
+"""
+    out = fcup.rewrite_master(master, "mlhls://h/v2", "mlhls://h/au")
+    assert "video.m3u8" in out and "BANDWIDTH=200" in out
+    assert 'URI="audio.m3u8"' in out
+    assert "v1" not in out and "au2" not in out

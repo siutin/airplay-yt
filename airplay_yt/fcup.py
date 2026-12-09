@@ -136,6 +136,38 @@ def expand_condensed(text):
     return "\n".join(out)
 
 
+def rewrite_master(master_text, video_uri, audio_uri):
+    """Rewrite the delivered master playlist to point at our local expanded
+    files, keeping all attributes (BANDWIDTH/CODECS) so ffmpeg associates
+    the audio rendition with the video variant. Other variants/renditions
+    are dropped — their mlhls:// URIs are dead."""
+    out = []
+    lines = master_text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            # the variant URI is the next non-comment line
+            j = i + 1
+            while j < len(lines) and lines[j].startswith("#"):
+                j += 1
+            uri = lines[j].strip() if j < len(lines) else ""
+            if uri == video_uri:
+                out.append(line)
+                out.append("video.m3u8")
+            i = j + 1
+            continue
+        if line.startswith("#EXT-X-MEDIA:"):
+            if audio_uri and f'URI="{audio_uri}"' in line:
+                out.append(line.replace(
+                    f'URI="{audio_uri}"', 'URI="audio.m3u8"'))
+            i += 1
+            continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 def local_master(audio_present):
     """Local master m3u8 referencing our expanded playlist files."""
     lines = ["#EXTM3U"]

@@ -120,7 +120,8 @@ class Session:
         log.info("fcup resp %s -> %dB", url, len(data))
 
         if url.endswith("/master.m3u8"):
-            video_rel, audio_rel = fcup.pick_variant(data.decode())
+            p["master"] = data.decode()
+            video_rel, audio_rel = fcup.pick_variant(p["master"])
             log.info("variants: video=%s audio=%s", video_rel, audio_rel)
             base = url.rsplit("/", 1)[0] + "/"
             for kind, rel in (("video", video_rel), ("audio", audio_rel)):
@@ -151,7 +152,8 @@ class Session:
         if has_audio:
             _dump("audio.m3u8",
                   fcup.expand_condensed(p["got"]["audio"].decode()))
-        _dump("master.m3u8", fcup.local_master(has_audio))
+        _dump("master.m3u8", fcup.rewrite_master(
+            p["master"], p["want"]["video"], p["want"].get("audio")))
         self._fcup_pending = None
         self.player.play(f"file://{HLS_DIR}/master.m3u8", p["start"])
 

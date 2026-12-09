@@ -30,6 +30,10 @@ class MpvPlayer:
             "mpv", "--fullscreen", f"--fs-screen={self.fs_screen}",
             f"--input-ipc-server={self.sock}",
             "--ytdl-format=bestvideo[height<=?1080]+bestaudio/best",
+            # HLS is per-segment HTTPS requests — cache aggressively so
+            # fetch latency doesn't stutter playback
+            "--cache=yes", "--demuxer-max-bytes=500MiB",
+            "--demuxer-readahead-secs=20",
             "--hwdec=auto-safe", "--really-quiet",
         ]
         if start:
