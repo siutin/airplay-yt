@@ -92,3 +92,24 @@ use the cast button inside YouTube.)
   YouTube casts arrives via HLS, which is handled.
 - `/fp-setup2` is a stub 200 (UxPlay itself returns 421 there).
 - mpv keeps playing if the phone disconnects mid-video (by design).
+
+## License
+
+GPL-3.0-or-later — see `LICENSE`. This project ships components derived
+from UxPlay (GPL-3.0): the vendored `libpairing.so` / `libfairplay_v2.so`
+and `airplay_yt/fairplay.py` (a port of `fairplay_playfair.c`). See
+`NOTICE` for attribution and provenance.
+
+## Building the vendored libraries
+
+To rebuild the `.so`s (e.g. for a different arch or UxPlay version),
+clone UxPlay and compile the pairing + FairPlay objects into shared
+libs:
+
+    git clone https://github.com/FDH2/UxPlay
+    gcc -shared -fPIC -O2 -o libpairing.so \
+        UxPlay/lib/pairing.c UxPlay/lib/crypto.c UxPlay/lib/srp.c \
+        -lssl -lcrypto
+    # libfairplay_v2.so wraps UxPlay's playfair-derived sources with the
+    # fairplay_v2_* entry points used by fairplay.py (see pairing.py /
+    # fairplay.py for the exact exported API).

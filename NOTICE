@@ -1,0 +1,33 @@
+airplay-yt
+==========
+
+Copyright (C) 2026 martin <osiutino@gmail.com>
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+
+Third-party components
+----------------------
+
+This project contains material derived from UxPlay
+(https://github.com/FDH2/UxPlay), Copyright (C) the UxPlay authors,
+licensed GPL-3.0:
+
+* libpairing.so — compiled from UxPlay's pairing.c, crypto.c and srp.c
+  (Ed25519 / X25519 / SRP-6a / HKDF pairing + session crypto).
+* libfairplay_v2.so — compiled from a thin wrapper around UxPlay's
+  playfair-derived FairPlay v2 code.
+* airplay_yt/fairplay.py — ported from UxPlay's fairplay_playfair.c,
+  including its canned FairPlay v3 reply tables.
+
+The remaining code (server.py, fcup.py, discovery.py, player.py,
+config.py, plistio.py) is an original Python reimplementation of the
+AirPlay protocol, written against observed wire behavior.
+
+Provenance of the vendored .so files: built 2026-12-10 from UxPlay
+git master fetched that day (exact commit not recorded — rebuild from
+a current checkout to update; see "Building the vendored libraries"
+in README.md).
