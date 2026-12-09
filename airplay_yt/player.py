@@ -1,9 +1,16 @@
-"""mpv lifecycle + JSON IPC control."""
+"""mpv lifecycle + JSON IPC control.
+
+One persistent mpv instance: launched with --idle and reused for every
+cast via `loadfile ... replace`. If the IPC socket is already alive
+(e.g. mpv survived a server restart), we attach to it instead of
+spawning another process — so there is never more than one mpv.
+"""
 import json
 import logging
 import os
 import socket
 import subprocess
+import time
 
 log = logging.getLogger("airplay-yt")
 
@@ -60,18 +67,27 @@ class MpvPlayer:
 
     # -- lifecycle -----------------------------------------------------
     def running(self):
-        return self.proc is not None and self.proc.poll() is None
+        """An mpv instance is usable if its IPC socket answers."""
+        try:
+            return self._ipc("get_property", "mpv-version") \
+                .get("error") == "success"
+        except OSError:
+            return False
 
-    def play(self, url, start=0.0):
-        """Play url in an mpv window per the configured mode."""
-        if self.running():
-            return self._ipc("loadfile", url, "replace")
+    def ensure(self):
+        """Make sure a usable mpv exists; attach or launch. Returns bool."""
+        try:
+            if self._ipc("get_property", "mpv-version") \
+                    .get("error") == "success":
+                return True          # attach to the persistent instance
+        except OSError:
+            pass
         try:
             os.unlink(self.sock)
         except FileNotFoundError:
             pass
         argv = [
-            "mpv", *self._window_args(),
+            "mpv", "--idle=yes", *self._window_args(),
             f"--input-ipc-server={self.sock}",
             "--ytdl-format=bestvideo[height<=?1080]+bestaudio/best",
             # HLS is per-segment HTTPS requests — cache aggressively so
@@ -82,11 +98,26 @@ class MpvPlayer:
             "--demuxer-lavf-o=extension_picky=0",
             "--hwdec=no", "--really-quiet",
         ]
-        if start:
-            argv.append(f"--start=+{float(start)}")
-        argv.append(url)
         self.proc = subprocess.Popen(argv)
-        return {"launched": url}
+        for _ in range(50):           # wait for the IPC socket
+            try:
+                if self._ipc("get_property", "mpv-version") \
+                        .get("error") == "success":
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.1)
+        log.error("mpv did not bring up its IPC socket")
+        return False
+
+    def play(self, url, start=0.0):
+        """Load url into the persistent mpv instance."""
+        if not self.ensure():
+            return {"error": "mpv unavailable"}
+        resp = self._ipc("loadfile", url, "replace")
+        if start:
+            self._ipc("seek", float(start), "absolute")
+        return {"launched": url, "resp": resp.get("error")}
 
     def stop(self):
         if self.running() and self.cfg["mode"] == "windowed":
@@ -94,7 +125,9 @@ class MpvPlayer:
             if self.on_quit:
                 self.on_quit()
         try:
-            return self._ipc("quit")
+            # "stop" unloads the file and returns mpv to idle — the
+            # instance (and its window state) survives for the next cast.
+            return self._ipc("stop")
         except OSError:
             return {"error": "not running"}
 
@@ -142,6 +175,8 @@ class MpvPlayer:
         if not self.running():
             return None
         try:
+            if not self._ipc("get_property", "path").get("data"):
+                return None    # idle — no file loaded
             return {
                 "position": self._ipc("get_property", "time-pos").get("data"),
                 "duration": self._ipc("get_property", "duration").get("data"),
