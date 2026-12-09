@@ -37,7 +37,7 @@ UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
         "window_geometry": null      // windowed: "+X+Y" position (X11)
       },
       "subtitles": {
-        "preferred_languages": ["cht", "chs", "eng"]   // first match wins
+        "preferred_languages": []        // first match wins; empty = as-is
       }
     }
 

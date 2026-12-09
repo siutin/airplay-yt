@@ -33,7 +33,8 @@ DEFAULTS = {
         # first matching rendition is marked DEFAULT so mpv auto-enables
         # it; others stay selectable. cht/chs = traditional/simplified
         # Chinese (mpv-style codes), rest are BCP-47 prefixes.
-        "preferred_languages": ["cht", "chs", "eng"],
+        # empty = leave the playlist's own DEFAULT flags alone.
+        "preferred_languages": [],
     },
 }
 
