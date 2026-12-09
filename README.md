@@ -1,44 +1,51 @@
 # airplay-yt
 
-Minimal AirPlay-video receiver for iOS → mpv playback on the PC.
-
-The iOS YouTube app's cast button talks AirPlay (the video-push protocol):
-it hands the receiver an HLS playlist and drives playback over simple HTTP
-(`/play`, `/rate`, `/scrub`, `/playback-info`). This project implements just
-that control surface and plays the actual media in **mpv** — no GStreamer,
-no NVIDIA `nvcodec` segfaults, no green frames. Protocol details were cribbed
-from UxPlay (`lib/http_handlers.h`, `lib/fcup_request.h`).
+Pure-Python (stdlib-only) AirPlay receiver: cast a video from the iPhone
+YouTube app and it plays fullscreen in **mpv** on the external monitor.
+No GStreamer, no AirPlay SDK — the session layer was hand-rolled against
+UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
 
 ## Layout
 
     airplay_yt/
-      server.py      HTTP endpoints + /reverse PTTH channel hijack
-      fcup.py        FCUP playlist fetch + variant selection
-      player.py      mpv launch (fullscreen on external monitor, fs-screen=2) + JSON IPC
-      discovery.py   avahi-publish-service (_airplay._tcp)
+      server.py      AirPlay HTTP + RTSP endpoints, /reverse PTTH channel,
+                     /action FCUP delivery, UDP timing sync
+      pairing.py     Ed25519/X25519 pairing via libpairing.so (ctypes)
+      fairplay.py    /fp-setup v3 canned replies + v2 via libfairplay_v2.so
+      fcup.py        playlist fetch state machine, #YT-EXT-CONDENSED-URL
+                     expansion, master-playlist rewrite
+      player.py      mpv launch + JSON IPC (pause/seek/volume)
+      discovery.py   avahi-publish-service for _airplay._tcp + _raop._tcp
       plistio.py     binary/XML plist helpers
-    tests/           pytest suite (protocol parsing, handlers, player, flow)
-    run.sh           entry point — advertises "AirPlay-YT" and serves :7000
+    libpairing.so, libfairplay_v2.so   vendored from UxPlay sources
+    tests/           pytest suite
+    run.sh           advertises "AirPlay-YT" and serves :7000
 
 ## Run
 
     ./run.sh          # add -v for debug logging
 
-On the iPhone: YouTube app → cast icon → **AirPlay-YT** → play a video.
-The phone's scrub bar / pause should drive mpv on the external monitor.
+On the iPhone: YouTube app → cast icon → **AirPlay & Bluetooth devices** →
+**AirPlay-YT** → play a video. The phone's scrub bar / pause / volume drive
+mpv. (Picking it from Control Center audio gives an audio-only session —
+use the cast button inside YouTube.)
 
 ## How it works
 
-1. Phone does `POST /reverse` (PTTH upgrade) — we keep the hijacked socket.
-2. Phone `POST /play` with a binary plist:
-   - `Content-Location: https://...` (Safari) → handed straight to mpv.
-   - `Content-Location: mlhls://.../master.m3u8` (YouTube) → we send
-     `POST /event` FCUP requests on the reverse socket to pull the master +
-     chosen media playlist (≤1080p, highest bandwidth) off the phone,
-     expand to local m3u8 files, and point mpv at them. Segments are real
-     `googlevideo.com` URLs fetched directly by mpv/ffmpeg.
-3. `GET /playback-info` ← mpv `time-pos`/`duration`; `/rate` ↔ mpv `pause`;
-   `/scrub` ↔ mpv `seek absolute`; `/stop` ↔ mpv `quit`.
+1. Phone pairs (`/pair-verify` ×2 + `/pair-setup`), then `GET /server-info`
+   — which must report the legacy feature set (`639`), or iOS escalates to
+   an encrypted FairPlay channel we can't serve.
+2. `POST /reverse` (PTTH upgrade) gives us a server→phone request channel.
+3. `POST /play` carries `Content-Location: mlhls://localhost/master.m3u8`
+   — a phone-hosted URL fetched via FCUP: we send `POST /event` requests on
+   the reverse socket, the phone delivers each playlist via `POST /action`.
+4. We pick the best ≤1080p variant + audio rendition, expand YouTube's
+   `#YT-EXT-CONDENSED-URL` segments into real `googlevideo.com` URLs, write
+   `master.m3u8`/`video.m3u8`/`audio.m3u8` under `/tmp/airplay-yt-hls`, and
+   serve them over localhost HTTP to mpv (ffmpeg rejects https segments
+   nested in `file://` playlists — hence the HTTP hop).
+5. `/playback-info`, `/rate`, `/scrub`, `/stop`, volume — all proxied to
+   mpv over its JSON IPC socket.
 
 ## Tests
 
@@ -46,8 +53,8 @@ The phone's scrub bar / pause should drive mpv on the external monitor.
 
 ## Status / known gaps
 
-- Pairing/crypto endpoints (`/pair-setup`, `/pair-verify`, `/fp-setup`) are
-  stubbed — fine if iOS uses plain video-push (it did against UxPlay).
 - Live/DVR playlists aren't refreshed after the initial fetch.
-- Playlists are fetched once up-front; a long video mid-way is fine,
-  a phone-disconnect mid-video leaves mpv playing (by design).
+- The RAOP audio stream (ALAC) is negotiated but discarded — audio in
+  YouTube casts arrives via HLS, which is handled.
+- `/fp-setup2` is a stub 200 (UxPlay itself returns 421 there).
+- mpv keeps playing if the phone disconnects mid-video (by design).
