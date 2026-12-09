@@ -109,15 +109,12 @@ mlhls://h/v1
 
 def test_rewrite_master_with_subtitles():
     master = """#EXTM3U
-#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="mlhls://h/sen",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="https://tt/sen.m3u8",DEFAULT=YES
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/au",DEFAULT=YES
 #EXT-X-STREAM-INF:BANDWIDTH=100,AUDIO="a",SUBTITLES="subs"
 mlhls://h/v1
 """
-    out = fcup.rewrite_master(
-        master, "mlhls://h/v1", "mlhls://h/au",
-        {"mlhls://h/sen": "subs-en.m3u8"})
-    assert 'URI="subs-en.m3u8"' in out
+    out = fcup.rewrite_master(master, "mlhls://h/v1", "mlhls://h/au")
+    assert 'URI="https://tt/sen.m3u8"' in out  # https URI kept as-is
     assert 'URI="audio.m3u8"' in out
     assert 'SUBTITLES="subs"' in out
-    assert "mlhls://h/sen" not in out

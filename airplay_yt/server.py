@@ -135,18 +135,11 @@ class Session:
                 full = rel if "://" in rel else base + rel
                 p["want"][kind] = full
                 self._fcup_request(full)
-            for n, sub in enumerate(fcup.pick_subtitles(p["master"])):
-                full = sub["uri"] if "://" in sub["uri"] \
-                    else base + sub["uri"]
-                kind = f"sub{n}"
-                p["want"][kind] = full
-                fname = f"subs-{sub['lang'] or n}.m3u8"
-                p["sub_files"][kind] = fname
-                # original URI -> local name, for rewrite_master
-                p["sub_map"][sub["uri"]] = fname
-                log.info("subtitle rendition: %s %s -> %s",
-                         sub["lang"], sub["name"], full)
-                self._fcup_request(full)
+            # Subtitle renditions are real https:// URLs (timedtext
+            # playlists) — mpv fetches them directly, no FCUP needed.
+            for sub in fcup.pick_subtitles(p["master"]):
+                log.info("subtitle rendition: %s %s",
+                         sub["lang"], sub["name"])
             return
 
         # media playlist body
@@ -165,12 +158,8 @@ class Session:
         if "audio" in p["want"]:
             _dump("audio.m3u8",
                   fcup.expand_condensed(p["got"]["audio"].decode()))
-        for kind, fname in p["sub_files"].items():
-            _dump(fname,
-                  fcup.expand_condensed(p["got"][kind].decode()))
         _dump("master.m3u8", fcup.rewrite_master(
-            p["master"], p["want"]["video"], p["want"].get("audio"),
-            p["sub_map"]))
+            p["master"], p["want"]["video"], p["want"].get("audio")))
         self._fcup_pending = None
         self.player.play(f"{self.hls_base}master.m3u8", p["start"])
 
@@ -194,7 +183,6 @@ class Session:
         self._fcup_pending = {
             "location": location, "start": start,
             "requests": {}, "want": {}, "got": {},
-            "sub_map": {}, "sub_files": {},
         }
         self._fcup_request(location)
 

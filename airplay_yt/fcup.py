@@ -163,16 +163,13 @@ def expand_condensed(text):
     return "\n".join(out)
 
 
-def rewrite_master(master_text, video_uri, audio_uri, sub_map=None):
+def rewrite_master(master_text, video_uri, audio_uri):
     """Rewrite the delivered master playlist to point at our local expanded
     files, keeping all attributes (BANDWIDTH/CODECS/SUBTITLES) so ffmpeg
-    associates the renditions with the video variant. Other
-    variants/renditions are dropped — their mlhls:// URIs are dead.
-
-    sub_map: {original subtitle rendition URI -> local filename}."""
-    uri_map = dict(sub_map or {})
-    if audio_uri:
-        uri_map[audio_uri] = "audio.m3u8"
+    associates the renditions with the video variant. TYPE=SUBTITLES
+    renditions keep their original https:// URIs — timedtext playlists
+    are fetchable directly. Other variants/renditions are dropped —
+    their mlhls:// URIs are dead."""
     out = []
     lines = master_text.split("\n")
     i = 0
@@ -190,11 +187,12 @@ def rewrite_master(master_text, video_uri, audio_uri, sub_map=None):
             i = j + 1
             continue
         if line.startswith("#EXT-X-MEDIA:"):
-            for orig, local in uri_map.items():
-                if f'URI="{orig}"' in line:
-                    out.append(line.replace(
-                        f'URI="{orig}"', f'URI="{local}"'))
-                    break
+            attrs = _parse_attrs(line.split(":", 1)[1])
+            if attrs.get("TYPE") == "SUBTITLES":
+                out.append(line)  # keep https:// timedtext URI as-is
+            elif audio_uri and f'URI="{audio_uri}"' in line:
+                out.append(line.replace(
+                    f'URI="{audio_uri}"', 'URI="audio.m3u8"'))
             i += 1
             continue
         out.append(line)
