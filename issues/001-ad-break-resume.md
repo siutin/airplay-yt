@@ -1,6 +1,6 @@
 # Issue: video may not auto-resume cleanly after a YouTube ad break
 
-Status: open — suspected, needs a repro + capture
+Status: closed (resume works) — ad *skipping* unresolved, see below
 Reported: 2026-12-10
 
 ## Symptom
@@ -50,3 +50,19 @@ playback resumes on the external monitor after the ad.
   immediately after loadfile may be applied to the old file or dropped;
   may need `observe`/`wait-for-property` or `loadfile ... options`).
 - Check mpv window stays fullscreen/on external monitor after a `loadfile` replace.
+
+## Ad-skip experiment (2026-12-10, reverted)
+
+Tried reporting short (<75s) items as instantly-ended instead of
+playing them (`_skip_report` → `/playback-info` reports
+position=duration, rate=1). Result: the phone does NOT advance its
+queue — it TEARDOWNs ~2s later and re-sends the same item, looping
+forever. It appears to validate that an item genuinely played (a jump
+to EOF with no playback reads as a playback error). This also made
+Shorts and unskippable double-ads appear "stuck". Disabled:
+`ads.skip_shorter_than_seconds = 0` (default). Kept as a config lever.
+
+Possible future lever: actually `loadfile` the ad + seek near the end
+so mpv reaches a genuine EOF — but that only helps once we know which
+playback-info/event signal the phone needs to advance its queue
+reliably (it has stalled even at natural EOF once).

@@ -32,11 +32,29 @@ UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
     {
       "player": {
         "mode": "fullscreen",        // "fullscreen" | "maximized" | "windowed"
-        "screen": "2",               // mpv screen index/name (external monitor = "2")
+        "screen": "2",               // mpv display index (2 = HDMI-1 = external monitor)
         "window_scale": 2.0,         // windowed: 2x video size
         "window_geometry": null      // windowed: "+X+Y" position (X11)
+      },
+      "ads": {
+        "skip_shorter_than_seconds": 0   // see issues/001 — phone rejects
+      },                                 // instant-EOF items; keep at 0
+      "subtitles": {
+        "preferred_languages": ["cht", "chs", "eng"]   // first match wins
       }
     }
+
+`screen` is an index in the compositor's output order — GNOME mutter
+here enumerates `DP-2, DP-3, HDMI-1`, so `2` is the external monitor. (This mpv
+build's `--fs-screen` only takes indices, not output names.)
+
+Subtitle renditions in the master are passed through with their real
+`https://` timedtext URIs (no FCUP needed); the first rendition matching
+`preferred_languages` is forced `DEFAULT=YES` so mpv auto-enables it —
+`cht`/`chs` mean traditional/simplified Chinese. Others stay selectable
+(`j`/`v` in mpv cycles tracks). The audio rendition is picked the same
+way — the `DEFAULT=YES` one — so YouTube's auto-dubbed tracks don't
+override the original audio.
 
 In `windowed` mode the last window position/scale/screen is captured on
 quit and written back, so the next cast opens where you left it.
@@ -70,6 +88,9 @@ use the cast button inside YouTube.)
 ## Status / known gaps
 
 - Live/DVR playlists aren't refreshed after the initial fetch.
+- Ad items can't be instant-skipped — the phone rejects a fake
+  end-of-item report and retries the item instead of advancing its
+  queue (`ads.skip_shorter_than_seconds` exists but stays at 0).
 - The RAOP audio stream (ALAC) is negotiated but discarded — audio in
   YouTube casts arrives via HLS, which is handled.
 - `/fp-setup2` is a stub 200 (UxPlay itself returns 421 there).
