@@ -259,17 +259,6 @@ def rewrite_master(master_text, video_uri, audio_uri, default_sub=None):
     return "\n".join(out)
 
 
-def total_duration(media_text):
-    """Sum of #EXTINF durations in a media playlist (seconds)."""
-    total = 0.0
-    for line in media_text.splitlines():
-        if line.startswith("#EXTINF:"):
-            try:
-                total += float(line.split(":", 1)[1].split(",")[0])
-            except ValueError:
-                pass
-    return total
-
 
 def local_master(audio_present):
     """Local master m3u8 referencing our expanded playlist files."""

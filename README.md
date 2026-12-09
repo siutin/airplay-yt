@@ -36,9 +36,6 @@ UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
         "window_scale": 2.0,         // windowed: 2x video size
         "window_geometry": null      // windowed: "+X+Y" position (X11)
       },
-      "ads": {
-        "skip_shorter_than_seconds": 0   // phone rejects instant-EOF
-      },                                 // items; keep at 0
       "subtitles": {
         "preferred_languages": ["cht", "chs", "eng"]   // first match wins
       }
@@ -88,9 +85,9 @@ use the cast button inside YouTube.)
 ## Status / known gaps
 
 - Live/DVR playlists aren't refreshed after the initial fetch.
-- Ad items can't be instant-skipped — the phone rejects a fake
-  end-of-item report and retries the item instead of advancing its
-  queue (`ads.skip_shorter_than_seconds` exists but stays at 0).
+- Ad items play through like normal items — instant skipping doesn't
+  work: the phone rejects a fake end-of-item report and retries the
+  item instead of advancing its queue.
 - The RAOP audio stream (ALAC) is negotiated but discarded — audio in
   YouTube casts arrives via HLS, which is handled.
 - `/fp-setup2` is a stub 200 (UxPlay itself returns 421 there).

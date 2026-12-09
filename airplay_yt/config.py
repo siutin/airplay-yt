@@ -29,15 +29,6 @@ DEFAULTS = {
         # windowed mode only: --geometry "+X+Y" or "WxH+X+Y" (X11)
         "window_geometry": None,
     },
-    "ads": {
-        # items whose delivered playlist totals less than this many
-        # seconds are treated as ads: never played, instantly reported
-        # as ended so the phone advances its queue. 0 = play everything.
-        # NOTE: the phone rejects an instant-EOF item — it tears down and
-        # retries the same item instead of advancing, so this is off by
-        # default. Also skips real short content (e.g. Shorts).
-        "skip_shorter_than_seconds": 0,
-    },
     "subtitles": {
         # first matching rendition is marked DEFAULT so mpv auto-enables
         # it; others stay selectable. cht/chs = traditional/simplified

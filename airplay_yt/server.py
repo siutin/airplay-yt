@@ -28,15 +28,12 @@ class Session:
     """One AirPlay session: the reverse channel + playback state."""
 
     # class-level defaults so tests constructing via __new__ still work
-    ads_seconds = 0        # skip items shorter than this
     sub_langs = ()         # preferred subtitle languages, in order
-    _skip_report = None    # fake EOF state for a skipped item
 
     def __init__(self, player_cfg=None, on_player_quit=None,
-                 ads_seconds=0, sub_langs=()):
+                 sub_langs=()):
         self.player = MpvPlayer(cfg=player_cfg)
         self.player.on_quit = on_player_quit
-        self.ads_seconds = ads_seconds
         self.sub_langs = tuple(sub_langs)
         self.pairing = Pairing()          # device Ed25519 identity
         self.reverse_sock = None          # socket for POST /event (PTTH)
@@ -162,15 +159,6 @@ class Session:
     def _fcup_finish(self):
         p = self._fcup_pending
         video_text = fcup.expand_condensed(p["got"]["video"].decode())
-        dur = fcup.total_duration(video_text)
-        if self.ads_seconds and dur <= self.ads_seconds:
-            # ad-like item: report it instantly-ended so the phone
-            # advances its queue to the real video
-            log.info("skipping short item: %.1fs <= %ss (ad?)", dur,
-                     self.ads_seconds)
-            self._skip_report = {"duration": dur, "position": dur}
-            self._fcup_pending = None
-            return
         _dump("video.m3u8", video_text)
         if "audio" in p["want"]:
             _dump("audio.m3u8",
@@ -187,7 +175,6 @@ class Session:
 
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
-        self._skip_report = None          # a real item supersedes a skip
         self.apple_session_id = headers.get("x-apple-session-id")
         doc = plistlib.loads(body)
         self.uuid = doc.get("uuid")
@@ -212,18 +199,6 @@ class Session:
 
     # -- transport ------------------------------------------------------
     def playback_info_xml(self):
-        if self._skip_report:
-            # pretend the skipped item played to completion — the phone
-            # advances its queue to the next (real) item
-            d = self._skip_report["duration"]
-            info = {
-                "duration": float(d), "position": float(d), "rate": 1.0,
-                "readyToPlay": 1, "playbackBufferEmpty": 0,
-                "playbackBufferFull": 1, "playbackLikelyToKeepUp": 1,
-                "loadedTimeRanges": [{"start": 0.0, "duration": float(d)}],
-                "seekableTimeRanges": [{"start": 0.0, "duration": float(d)}],
-            }
-            return plistlib.dumps(info, fmt=plistlib.FMT_XML)
         st = self.player.status()
         if st is None:
             return b""    # like UxPlay: "playback_info not available"
@@ -671,10 +646,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_ANNOUNCE = do_RECORD = do_FLUSH = do_TEARDOWN = do_OPTIONS
 
 
-def run(port=7000, player_cfg=None, on_player_quit=None, ads_seconds=0,
-        sub_langs=()):
+def run(port=7000, player_cfg=None, on_player_quit=None, sub_langs=()):
     session = Session(player_cfg=player_cfg, on_player_quit=on_player_quit,
-                      ads_seconds=ads_seconds, sub_langs=sub_langs)
+                      sub_langs=sub_langs)
     Handler.session = session
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
     log.info("airplay-yt listening on :%d", port)
