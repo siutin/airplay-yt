@@ -1,0 +1,113 @@
+"""FCUP ("Fetch Content URL Playlist") — how an AirPlay receiver asks an iOS
+client for HLS playlists over the /event reverse channel, and playlist
+processing for YouTube's condensed-URL extension.
+
+Reference: UxPlay lib/fcup_request.h.
+"""
+import plistlib
+
+_APPLE_TV_UA = (
+    "AppleCoreMedia/1.0.0.11B554a (Apple TV; U; CPU OS 7_0_4 like Mac OS X; en_us"
+)
+
+
+def build_fcup_request(url, request_id, client_session_id):
+    """XML plist body for `POST /event` on the reverse (PTTH) channel."""
+    doc = {
+        "sessionID": 1,
+        "type": "unhandledURLRequest",
+        "request": {
+            "FCUP_Response_ClientInfo": 1,
+            "FCUP_Response_ClientRef": 40030004,
+            "FCUP_Response_RequestID": request_id,
+            "FCUP_Response_URL": url,
+            "sessionID": 1,
+            "FCUP_Response_Headers": {
+                "X-Playback-Session-Id": client_session_id,
+                "User-Agent": _APPLE_TV_UA,
+            },
+        },
+    }
+    return plistlib.dumps(doc, fmt=plistlib.FMT_XML)
+
+
+def http_event_request(url, request_id, client_session_id):
+    """Full HTTP request bytes to send on the reverse socket."""
+    body = build_fcup_request(url, request_id, client_session_id)
+    headers = (
+        "POST /event HTTP/1.1\r\n"
+        f"X-Apple-Session-ID: {client_session_id}\r\n"
+        "Content-Type: text/x-apple-plist+xml\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "\r\n"
+    ).encode()
+    return headers + body
+
+
+def pick_variant(master_text, max_height=1080):
+    """Choose a video variant URI (+ default audio URI) from a master m3u8.
+
+    Returns (video_uri, audio_uri_or_None).
+    """
+    audio_groups = {}
+    variants = []
+    pending_attrs = None
+    for line in master_text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXT-X-MEDIA:"):
+            attrs = _parse_attrs(line.split(":", 1)[1])
+            if attrs.get("TYPE") == "AUDIO":
+                audio_groups.setdefault(
+                    attrs.get("GROUP-ID"), attrs.get("URI"))
+        elif line.startswith("#EXT-X-STREAM-INF:"):
+            pending_attrs = _parse_attrs(line.split(":", 1)[1])
+        elif line and not line.startswith("#") and pending_attrs is not None:
+            height = int(
+                pending_attrs.get("RESOLUTION", "0x0").split("x")[1] or 0)
+            variants.append(
+                (height, int(pending_attrs.get("BANDWIDTH", 0)), line,
+                 pending_attrs.get("AUDIO")))
+            pending_attrs = None
+    if not variants:
+        return None, None
+    eligible = [v for v in variants if v[0] <= max_height] or variants
+    height, _bw, uri, audio_group = max(eligible, key=lambda v: v[1])
+    audio_uri = audio_groups.get(audio_group) if audio_group else None
+    if audio_uri is None and audio_groups:
+        audio_uri = next(iter(audio_groups.values()))
+    return uri, audio_uri
+
+
+def _parse_attrs(text):
+    attrs = {}
+    key = ""
+    val = ""
+    in_key = True
+    in_quote = False
+    for ch in text + ",":
+        if ch == '"':
+            in_quote = not in_quote
+            continue
+        if in_key and ch == "=":
+            in_key = False
+        elif not in_key and ch == "," and not in_quote:
+            attrs[key.strip()] = val.strip()
+            key, val, in_key = "", "", True
+        elif in_key:
+            key += ch
+        else:
+            val += ch
+    return attrs
+
+
+def local_master(audio_present):
+    """Local master m3u8 referencing our expanded playlist files."""
+    lines = ["#EXTM3U"]
+    if audio_present:
+        lines.append('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",'
+                     'URI="audio.m3u8",DEFAULT=YES')
+        lines.append('#EXT-X-STREAM-INF:AUDIO="a"')
+    else:
+        lines.append("#EXT-X-STREAM-INF:")
+    lines.append("video.m3u8")
+    return "\n".join(lines) + "\n"

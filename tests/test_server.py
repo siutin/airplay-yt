@@ -1,0 +1,164 @@
+import http.client
+import plistlib
+import threading
+import unittest.mock
+
+import airplay_yt.server as srv
+from airplay_yt.server import Handler, Session
+
+
+def _server(session):
+    import http.server
+    Handler.session = session
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    return httpd
+
+
+def _conn(httpd):
+    return http.client.HTTPConnection("127.0.0.1", httpd.server_port)
+
+
+def test_play_direct_url_dispatches_to_mpv():
+    session = unittest.mock.Mock(spec=Session)
+    session.player = unittest.mock.Mock()
+    session.handle_play = unittest.mock.Mock()
+    httpd = _server(session)
+    body = plistlib.dumps({
+        "uuid": "u1", "Content-Location": "https://x/v.m3u8",
+        "Start-Position-Seconds": 5.0}, fmt=plistlib.FMT_BINARY)
+    c = _conn(httpd)
+    c.request("POST", "/play", body=body, headers={
+        "X-Apple-Session-ID": "s1",
+        "Content-Type": "application/x-apple-binary-plist"})
+    r = c.getresponse()
+    assert r.status == 200
+    session.handle_play.assert_called_once()
+    httpd.shutdown()
+
+
+def test_rate_and_scrub_forward_to_player():
+    session = unittest.mock.Mock(spec=Session)
+    session.player = unittest.mock.Mock()
+    httpd = _server(session)
+    c = _conn(httpd)
+    c.request("POST", "/rate?value=0.0", body=b"")
+    r = c.getresponse()
+    assert r.status == 200
+    r.read()
+    session.player.pause.assert_called_with(True)
+    c.request("POST", "/scrub?position=123.5", body=b"")
+    r = c.getresponse()
+    assert r.status == 200
+    r.read()
+    session.player.seek.assert_called_with(123.5)
+    c.request("POST", "/stop", body=b"")
+    r = c.getresponse()
+    assert r.status == 200
+    r.read()
+    session.player.stop.assert_called_once()
+    httpd.shutdown()
+
+
+def test_playback_info_plist_shape():
+    session = unittest.mock.Mock(spec=Session)
+    session.playback_info_xml = unittest.mock.Mock(
+        return_value=plistlib.dumps(
+            {"duration": 10.0, "position": 1.0, "rate": 1.0},
+            fmt=plistlib.FMT_XML))
+    httpd = _server(session)
+    c = _conn(httpd)
+    c.request("GET", "/playback-info")
+    r = c.getresponse()
+    assert r.status == 200
+    doc = plistlib.loads(r.read())
+    assert doc["duration"] == 10.0
+    httpd.shutdown()
+
+
+def test_reverse_upgrades_and_stashes_socket():
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    raw = __import__("socket").create_connection(
+        ("127.0.0.1", httpd.server_port))
+    raw.sendall(b"POST /reverse HTTP/1.1\r\nUpgrade: PTTH/1.0\r\n"
+                b"X-Apple-Purpose: event\r\nContent-Length: 0\r\n\r\n")
+    resp = raw.recv(4096)
+    assert b"101" in resp
+    __import__("time").sleep(0.3)  # handler thread stashes socket after 101
+    session.set_reverse.assert_called_once()
+    raw.close()
+    httpd.shutdown()
+
+
+def test_rtsp_version_accepted_and_echoed():
+    """iOS sends RTSP/1.0 on this port; server must reply in kind."""
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    raw = __import__("socket").create_connection(
+        ("127.0.0.1", httpd.server_port))
+    raw.sendall(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n"
+                b"Content-Length: 0\r\n\r\n")
+    resp = raw.recv(4096)
+    assert resp.startswith(b"RTSP/1.0 200")
+    assert b"CSeq: 1" in resp
+    raw.close()
+    httpd.shutdown()
+
+
+def test_fpsetup_16byte_request_returns_142bytes():
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    # fp-setup v2 record: "FPLY" + ver(2,1) + type(1) + BE32 len(4)
+    #                     + payload(02 00 <mode> bb)
+    body = b"FPLY" + bytes([2, 1, 1, 0]) + (4).to_bytes(4, "big") + \
+        bytes([0x02, 0x00, 0x00, 0xBB])
+    raw = __import__("socket").create_connection(
+        ("127.0.0.1", httpd.server_port))
+    raw.sendall(b"POST /fp-setup RTSP/1.0\r\nContent-Length: 16\r\n"
+                b"CSeq: 0\r\n\r\n" + body)
+    __import__("time").sleep(0.3)
+    resp = raw.recv(4096)
+    assert b"200" in resp.split(b"\r\n", 1)[0]
+    assert b"Content-Length: 142" in resp
+    raw.close()
+    httpd.shutdown()
+
+
+def test_fpsetup_v3_canned_reply():
+    """v3 requests get the canned 142-byte reply for mode req[14]."""
+    from airplay_yt.fairplay import REPLY_MESSAGE
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    body = b"FPLY" + bytes([3, 1, 1, 0]) + (4).to_bytes(4, "big") + \
+        bytes([0x02, 0x00, 0x01, 0xBB])  # mode=1
+    raw = __import__("socket").create_connection(
+        ("127.0.0.1", httpd.server_port))
+    raw.sendall(b"POST /fp-setup RTSP/1.0\r\nContent-Length: 16\r\n"
+                b"CSeq: 0\r\n\r\n" + body)
+    __import__("time").sleep(0.3)
+    resp = raw.recv(4096)
+    assert b"200" in resp.split(b"\r\n", 1)[0]
+    assert resp.split(b"\r\n\r\n", 1)[1] == REPLY_MESSAGE[1]
+    raw.close()
+    httpd.shutdown()
+
+
+def test_fpsetup_bad_length_rejected():
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    c = _conn(httpd)
+    c.request("POST", "/fp-setup", body=b"\x00" * 20)
+    r = c.getresponse()
+    assert r.status == 400
+    httpd.shutdown()
+
+
+def test_playback_info_defaults_when_idle():
+    session = Session.__new__(Session)
+    session.player = unittest.mock.Mock()
+    session.player.status.return_value = None
+    doc = plistlib.loads(session.playback_info_xml())
+    assert doc["duration"] == 0
+    assert doc["seekableTimeRanges"][0]["duration"] == 0

@@ -1,0 +1,546 @@
+"""Minimal AirPlay-video receiver: accepts /play from an iOS client and plays
+the handed-off media in mpv, with transport control (rate/scrub/playback-info)
+bridged to mpv's JSON IPC.
+
+Protocol cribbed from UxPlay (lib/http_handlers.h, lib/fcup_request.h).
+"""
+import http.server
+import logging
+import os
+import plistlib
+import re
+import socket
+import threading
+import time
+import urllib.parse
+
+from . import discovery, fcup
+from .fairplay import FairPlay
+from .pairing import Pairing, PairingSession
+from .player import MpvPlayer
+
+log = logging.getLogger("airplay-yt")
+
+HLS_DIR = "/tmp/airplay-yt-hls"
+
+
+class Session:
+    """One AirPlay session: the reverse channel + playback state."""
+
+    def __init__(self):
+        self.player = MpvPlayer()
+        self.pairing = Pairing()          # device Ed25519 identity
+        self.reverse_sock = None          # socket for POST /event (PTTH)
+        self.apple_session_id = None
+        self.uuid = None
+        self.fcup_id = 0
+        self.udp_socks = []               # keep-alive sockets for reported ports
+        os.makedirs(HLS_DIR, exist_ok=True)
+
+    def bind_udp(self):
+        """Bind a UDP socket, keep it open, return the socket."""
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("0.0.0.0", 0))
+        self.udp_socks.append(s)
+        return s
+
+    def bind_udp_port(self):
+        return self.bind_udp().getsockname()[1]
+
+    # -- AirPlay NTP timing ----------------------------------------------
+    def start_timing(self, sock, client_ip, client_port):
+        """Poll the client's timingPort every ~3s (UxPlay raop_ntp.c):
+        32B request 0x80 d2 00 07 | t3_echo(8B@8) | t1_send(8B@24)."""
+        if getattr(self, "_timing_running", False):
+            return
+        self._timing_running = True
+
+        def _q32_32():
+            n = time.time_ns()
+            secs = n // 1_000_000_000 + 2208988800  # NTP epoch (1900)
+            return (secs << 32) | \
+                int((n % 1_000_000_000) * (1 << 32) / 1_000_000_000)
+
+        def loop():
+            t3_echo = 0
+            sock.settimeout(2)
+            while True:
+                req = bytearray(32)
+                req[0:4] = b"\x80\xd2\x00\x07"
+                req[8:16] = t3_echo.to_bytes(8, "big")
+                req[24:32] = _q32_32().to_bytes(8, "big")
+                try:
+                    sock.sendto(bytes(req), (client_ip, client_port))
+                    resp, _ = sock.recvfrom(128)
+                    if len(resp) >= 32:
+                        t3_echo = int.from_bytes(resp[24:32], "big")
+                except OSError as e:
+                    log.debug("timing: %s", e)
+                time.sleep(3)
+
+        threading.Thread(target=loop, daemon=True).start()
+        log.info("timing sync -> %s:%d", client_ip, client_port)
+
+    # -- reverse channel ------------------------------------------------
+    def set_reverse(self, sock):
+        if self.reverse_sock:
+            try:
+                self.reverse_sock.close()
+            except OSError:
+                pass
+        self.reverse_sock = sock
+
+    def fcup_get(self, url):
+        """Ask the client for a playlist; return (headers_text, body_bytes)."""
+        assert self.reverse_sock is not None, "no reverse channel"
+        self.fcup_id += 1
+        req = fcup.http_event_request(url, self.fcup_id, self.apple_session_id)
+        self.reverse_sock.sendall(req)
+        resp = _read_http_response(self.reverse_sock)
+        header, _, body = resp.partition(b"\r\n\r\n")
+        return header.decode("latin1"), body
+
+    # -- /play ----------------------------------------------------------
+    def handle_play(self, headers, body):
+        self.apple_session_id = headers.get("x-apple-session-id")
+        doc = plistlib.loads(body)
+        self.uuid = doc.get("uuid")
+        location = doc.get("Content-Location", "")
+        start = float(doc.get("Start-Position-Seconds", 0) or 0)
+        proc = doc.get("clientProcName", "?")
+        log.info("play: uuid=%s location=%s start=%s proc=%s",
+                 self.uuid, location, start, proc)
+
+        if location.startswith(("http://", "https://")):
+            self.player.play(location, start)
+            return
+
+        # YouTube path: mlhls://<host>/<prefix>/master.m3u8 — fetch playlist
+        # from the client itself via FCUP.
+        master = self._fetch(location)
+        video_rel, audio_rel = fcup.pick_variant(master.decode())
+        log.info("variants: video=%s audio=%s", video_rel, audio_rel)
+        base = location.rsplit("/", 1)[0] + "/"
+        video_uri = urllib.parse.urljoin(base, video_rel)
+
+        video_m3u8 = self._fetch(video_uri).decode()
+        _dump("video.m3u8", video_m3u8)
+        has_audio = bool(audio_rel)
+        if has_audio:
+            audio_uri = urllib.parse.urljoin(base, audio_rel)
+            _dump("audio.m3u8", self._fetch(audio_uri).decode())
+        _dump("master.m3u8", fcup.local_master(has_audio))
+        self.player.play(f"file://{HLS_DIR}/master.m3u8", start)
+
+    def _fetch(self, url):
+        headers, body = self.fcup_get(url)
+        log.debug("fcup GET %s -> %d bytes", url, len(body))
+        return body
+
+    # -- transport ------------------------------------------------------
+    def playback_info_xml(self):
+        st = self.player.status() or {}
+        pos = st.get("position") or 0
+        dur = st.get("duration") or 0
+        info = {
+            "duration": float(dur),
+            "position": float(pos),
+            "rate": 0.0 if st.get("paused") else 1.0,
+            "readyToPlay": 1,
+            "playbackBufferEmpty": 0,
+            "playbackBufferFull": 1,
+            "playbackLikelyToKeepUp": 1,
+            "loadedTimeRanges": [
+                {"start": float(pos), "duration": float(dur - pos)}],
+            "seekableTimeRanges": [
+                {"start": 0.0, "duration": float(dur)}],
+        }
+        return plistlib.dumps(info, fmt=plistlib.FMT_XML)
+
+
+def _dump(name, text):
+    os.makedirs(HLS_DIR, exist_ok=True)
+    with open(os.path.join(HLS_DIR, name), "w") as f:
+        f.write(text)
+
+
+def _read_http_response(sock):
+    """Read one HTTP response (headers + Content-Length body) off a socket."""
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise ConnectionError("reverse channel closed")
+        buf += chunk
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    clen = 0
+    for line in head.split(b"\r\n"):
+        if line.lower().startswith(b"content-length:"):
+            clen = int(line.split(b":", 1)[1].strip())
+    while len(rest) < clen:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        rest += chunk
+    return head + b"\r\n\r\n" + rest
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    session = None  # set by run()
+
+    # -- helpers --------------------------------------------------------
+    def parse_request(self):
+        """iOS uses RTSP/1.0 for the RAOP-style endpoints on this same port;
+        normalize the version token so the stdlib parser accepts it."""
+        raw = self.raw_requestline.decode("iso-8859-1").rstrip("\r\n")
+        self._rtsp = bool(re.search(r"\sRTSP/\d\.\d$", raw))
+        if self._rtsp:
+            self.raw_requestline = (raw.rsplit(" ", 1)[0]
+                                    + " HTTP/1.1\r\n").encode("iso-8859-1")
+            self.protocol_version = "RTSP/1.0"
+        else:
+            self.protocol_version = "HTTP/1.1"
+        return super().parse_request()
+
+    def _ok(self, body=b"", ctype="text/x-apple-plist+xml"):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Server", "AirTunes/220.68")
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length", 0))
+        return self.rfile.read(n) if n else b""
+
+    def _headers(self):
+        return {k.lower(): v for k, v in self.headers.items()}
+
+    def log_message(self, fmt, *a):
+        log.info("%s %s", self.address_string(), fmt % a)
+
+    # -- dispatch -------------------------------------------------------
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/playback-info":
+            return self._ok(self.session.playback_info_xml())
+        if path == "/info":
+            mac = discovery._device_id()
+            fmt = plistlib.FMT_BINARY if \
+                "binary" in (self.headers.get("Content-Type") or "") \
+                or self.headers.get("X-Apple-ProtocolVersion") else \
+                plistlib.FMT_XML
+            return self._ok(plistlib.dumps({
+                "deviceID": mac,
+                "macAddress": mac,
+                "pk": bytes.fromhex(
+                    "736fddaa8d56c5f76df166fba2003a25cb040c4ba0c51"
+                    "782bb0c20a1314794d3"),
+                "features": 0x527FFEF7,
+                "name": "AirPlay-YT",
+                "pi": "2e388006-13ba-4041-9a67-25dd4a43d536",
+                "vv": 2,
+                "statusFlags": 68,
+                "keepAliveLowPower": 1,
+                "sourceVersion": "220.68",
+                "keepAliveSendStatsAsBody": True,
+                "model": "AppleTV3,2",
+                "initialVolume": -15.0,
+                "audioLatencies": [
+                    {"type": 100, "inputLatencyMicros": 0,
+                     "audioType": "default", "outputLatencyMicros": 0},
+                    {"type": 101, "inputLatencyMicros": 0,
+                     "audioType": "default", "outputLatencyMicros": 0},
+                ],
+                "audioFormats": [
+                    {"audioOutputFormats": 67108860, "type": 100,
+                     "audioInputFormats": 67108860},
+                    {"audioOutputFormats": 67108860, "type": 101,
+                     "audioInputFormats": 67108860},
+                ],
+                "displays": [{
+                    "uuid": "e0ff8a27-6738-3d56-8a16-cc53aacee925",
+                    "widthPhysical": 0, "heightPhysical": 0,
+                    "width": 1920, "height": 1080,
+                    "widthPixels": 1920, "heightPixels": 1080,
+                    "rotation": False, "refreshRate": 1 / 60,
+                    "maxFPS": 30, "overscanned": False, "features": 14,
+                }],
+            }, fmt=fmt), "application/x-apple-binary-plist")
+        if path == "/server-info":
+            # Legacy feature mask (0x27F) — a large features value here makes
+            # iOS set up an encrypted FairPlay channel instead of plain
+            # /reverse + /play (UxPlay ground truth: XML plist, features 639)
+            return self._ok(plistlib.dumps({
+                "features": 639,
+                "macAddress": discovery._device_id(),
+                "model": "AppleTV3,2",
+                "osBuildVersion": "12B435",
+                "protovers": "1.0",
+                "srcvers": "220.68",
+                "vv": 2,
+                "deviceid": discovery._device_id(),
+            }, fmt=plistlib.FMT_XML), "text/x-apple-plist+xml")
+        log.info("GET %s -> stub", path)
+        return self._ok()
+
+    def do_PUT(self):
+        log.info("PUT %s (%d bytes)", self.path, len(self._body()))
+        return self._ok()
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        path = u.path
+        q = urllib.parse.parse_qs(u.query)
+        body = self._body()
+
+        if path == "/reverse":
+            return self._handle_reverse()
+        if path == "/play":
+            try:
+                self.session.handle_play(self._headers(), body)
+            except Exception:
+                log.exception("play failed")
+                self.send_response(500)
+                self.end_headers()
+                return
+            return self._ok()
+        if path == "/rate":
+            val = float(q.get("value", ["0"])[0])
+            self.session.player.pause(val == 0)
+            return self._ok()
+        if path == "/scrub":
+            pos = q.get("position", [None])[0]
+            if pos is None and body:
+                pos = body.decode().split("=")[-1]
+            if pos is not None:
+                self.session.player.seek(float(pos))
+            return self._ok()
+        if path == "/stop":
+            self.session.player.stop()
+            return self._ok()
+        if path == "/fp-setup":
+            return self._handle_fpsetup(body)
+        if path == "/pair-setup":
+            return self._handle_pairsetup(body)
+        if path == "/pair-verify":
+            return self._handle_pairverify(body)
+        log.info("POST %s -> stub", path)
+        return self._ok()
+
+    def _octets(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _psession(self):
+        if getattr(self, "_ps", None) is None:
+            self._ps = PairingSession(self.session.pairing._p)
+        return self._ps
+
+    def _handle_pairsetup(self, body):
+        if len(body) != 32:
+            log.warning("pair-setup bad length %d", len(body))
+            self.send_response(400)
+            self.end_headers()
+            return
+        self._psession().mark_setup()
+        self._octets(self.session.pairing.public_key())
+
+    def _handle_pairverify(self, body):
+        if len(body) < 4:
+            self.send_response(400)
+            self.end_headers()
+            return
+        ps = self._psession()
+        if body[0] == 1:
+            if len(body) != 4 + 32 + 32:
+                self.send_response(400)
+                self.end_headers()
+                return
+            try:
+                ps.handshake(body[4:36], body[36:68])
+                resp = ps.response()
+            except ValueError as e:
+                log.warning("pair-verify: %s", e)
+                self.send_response(500)
+                self.end_headers()
+                return
+            log.info("pair-verify stage 1 done")
+            return self._octets(resp)
+        if body[0] == 0:
+            ok = len(body) == 68 and ps.finish(body[4:68])
+            log.info("pair-verify stage 2: %s", "verified" if ok else "FAILED")
+            if not ok:
+                self.send_response(401)
+                self.end_headers()
+                return
+            return self._octets(b"")
+        self.send_response(400)
+        self.end_headers()
+
+    def _handle_fpsetup(self, body):
+        """FairPlay selector-2 handshake: 16B request->142B, 164B->32B."""
+        if getattr(self, "_fp", None) is None:
+            self._fp = FairPlay()
+        log.debug("fp-setup len=%d v=%#04x mode=%s", len(body),
+                  body[4] if len(body) > 4 else -1,
+                  body[14] if len(body) == 16 else body[12] if len(body) == 164 else "?")
+        try:
+            if len(body) == 16:
+                resp = self._fp.setup(body)
+            elif len(body) == 164:
+                resp = self._fp.handshake(body)
+            else:
+                log.warning("fp-setup bad length %d", len(body))
+                self.send_response(400)
+                self.end_headers()
+                return
+        except ValueError as e:
+            log.warning("fp-setup rejected: %s", e)
+            self.send_response(501)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(resp)))
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.end_headers()
+        self.wfile.write(resp)
+
+    def _handle_reverse(self):
+        """PTTH upgrade: reply 101 then keep the socket for POST /event."""
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Upgrade", "PTTH/1.0")
+        self.end_headers()
+        self.wfile.flush()
+        # dup keeps the TCP connection alive after the handler's own
+        # socket is closed at end of request processing
+        fd = os.dup(self.connection.fileno())
+        self.session.set_reverse(socket.socket(fileno=fd))
+        log.info("reverse channel established")
+
+    # -- RTSP stubs (RAOP-style methods iOS may send) ---------------------
+    def do_OPTIONS(self):
+        body = self._body()  # drain or leftover bytes parse as next request
+        log.debug("%s %s body=%dB", self.command, self.path, len(body))
+        self.send_response(200)
+        self.send_header("Public", "SETUP, RECORD, FLUSH, TEARDOWN, "
+                                   "OPTIONS, GET_PARAMETER, SET_PARAMETER")
+        # UxPlay adds Audio-Jack-Status to every RTSP reply except RECORD
+        if self.command != "RECORD":
+            self.send_header("Audio-Jack-Status", "connected; type=digital")
+        else:
+            self.send_header("Audio-Latency", "11025")
+            self.send_header("Audio-Jack-Status",
+                             "connected; type=analog")
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.send_header("Server", "AirTunes/220.68")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET_PARAMETER(self):
+        body = self._body()
+        ctype = self.headers.get("Content-Type", "")
+        resp = b""
+        if ctype == "text/parameters":
+            for line in body.decode(errors="replace").split("\r\n"):
+                if line == "volume":
+                    resp += f"volume: {self.session.player.volume():.6f}\r\n".encode()
+                elif line:
+                    log.debug("GET_PARAMETER unknown: %r", line)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/parameters")
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        if resp:
+            self.wfile.write(resp)
+
+    def do_SET_PARAMETER(self):
+        body = self._body()
+        if body.startswith(b"volume: "):
+            try:
+                self.session.player.set_volume(
+                    float(body[8:].split(b"\r")[0]))
+            except ValueError:
+                pass
+        else:
+            log.debug("SET_PARAMETER %dB: %r", len(body), body[:80])
+        self.send_response(200)
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_SETUP(self):
+        """RAOP session setup: request bplist has ekey/eiv/timingPort (stage 1)
+        and/or a streams array (stage 2). Response is a bplist with our ports."""
+        body = self._body()
+        try:
+            req = plistlib.loads(body) if body else {}
+        except Exception as e:
+            log.warning("SETUP plist parse failed: %s", e)
+            req = {}
+        if req:
+            log.info("SETUP keys=%s streams=%s",
+                     sorted(req.keys()),
+                     [s.get("type") for s in req.get("streams", [])])
+
+        resp = {}
+        if "ekey" in req or "eiv" in req or "timingPort" in req:
+            tsock = self.session.bind_udp()
+            resp["timingPort"] = tsock.getsockname()[1]
+            resp["eventPort"] = 0
+            client_tport = req.get("timingPort", 0)
+            if client_tport:
+                self.session.start_timing(tsock, self.client_address[0],
+                                          client_tport)
+        if "streams" in req:
+            resp["streams"] = [
+                {"type": s.get("type", 0),
+                 "dataPort": self.session.bind_udp_port(),
+                 **({"controlPort": self.session.bind_udp_port()}
+                    if s.get("type") == 96 else {})}
+                for s in req["streams"]]
+
+        out = plistlib.dumps(resp, fmt=plistlib.FMT_BINARY)
+        self.send_response(200)
+        self.send_header("Audio-Jack-Status", "connected; type=digital")
+        self.send_header("Content-Type", "application/x-apple-binary-plist")
+        cseq = self.headers.get("CSeq")
+        if cseq:
+            self.send_header("CSeq", cseq)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    do_ANNOUNCE = do_RECORD = do_FLUSH = do_TEARDOWN = do_OPTIONS
+
+
+def run(port=7000):
+    session = Session()
+    Handler.session = session
+    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    log.info("airplay-yt listening on :%d", port)
+    httpd.serve_forever()
