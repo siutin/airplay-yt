@@ -36,7 +36,7 @@ class MpvPlayer:
             "--demuxer-readahead-secs=60",
             # expanded YT segments have no file extension
             "--demuxer-lavf-o=extension_picky=0",
-            "--hwdec=auto-safe", "--really-quiet",
+            "--hwdec=no", "--really-quiet",
         ]
         if start:
             argv.append(f"--start=+{float(start)}")
