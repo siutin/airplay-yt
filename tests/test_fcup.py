@@ -91,3 +91,33 @@ mlhls://h/v2
     assert "video.m3u8" in out and "BANDWIDTH=200" in out
     assert 'URI="audio.m3u8"' in out
     assert "v1" not in out and "au2" not in out
+
+
+def test_pick_subtitles():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="mlhls://h/sen",DEFAULT=YES,AUTOSELECT=YES
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="한국어",LANGUAGE="ko",URI="mlhls://h/sko",AUTOSELECT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/au"
+#EXT-X-STREAM-INF:BANDWIDTH=100,AUDIO="a",SUBTITLES="subs"
+mlhls://h/v1
+"""
+    subs = fcup.pick_subtitles(master)
+    assert [s["lang"] for s in subs] == ["en", "ko"]
+    assert subs[0]["uri"] == "mlhls://h/sen"
+    assert subs[0]["group"] == "subs"
+
+
+def test_rewrite_master_with_subtitles():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="mlhls://h/sen",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/au",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=100,AUDIO="a",SUBTITLES="subs"
+mlhls://h/v1
+"""
+    out = fcup.rewrite_master(
+        master, "mlhls://h/v1", "mlhls://h/au",
+        {"mlhls://h/sen": "subs-en.m3u8"})
+    assert 'URI="subs-en.m3u8"' in out
+    assert 'URI="audio.m3u8"' in out
+    assert 'SUBTITLES="subs"' in out
+    assert "mlhls://h/sen" not in out

@@ -135,16 +135,26 @@ class Session:
                 full = rel if "://" in rel else base + rel
                 p["want"][kind] = full
                 self._fcup_request(full)
+            for n, sub in enumerate(fcup.pick_subtitles(p["master"])):
+                full = sub["uri"] if "://" in sub["uri"] \
+                    else base + sub["uri"]
+                kind = f"sub{n}"
+                p["want"][kind] = full
+                fname = f"subs-{sub['lang'] or n}.m3u8"
+                p["sub_files"][kind] = fname
+                # original URI -> local name, for rewrite_master
+                p["sub_map"][sub["uri"]] = fname
+                log.info("subtitle rendition: %s %s -> %s",
+                         sub["lang"], sub["name"], full)
+                self._fcup_request(full)
             return
 
         # media playlist body
-        if url == p["want"].get("video"):
-            p["got"]["video"] = data
-        elif url == p["want"].get("audio"):
-            p["got"]["audio"] = data
-        else:
+        kind = next((k for k, u in p["want"].items() if u == url), None)
+        if kind is None:
             log.info("fcup resp for unexpected url %s", url)
             return
+        p["got"][kind] = data
         if set(p["want"]) == set(p["got"]):
             self._fcup_finish()
 
@@ -152,12 +162,15 @@ class Session:
         p = self._fcup_pending
         _dump("video.m3u8",
               fcup.expand_condensed(p["got"]["video"].decode()))
-        has_audio = "audio" in p["want"]
-        if has_audio:
+        if "audio" in p["want"]:
             _dump("audio.m3u8",
                   fcup.expand_condensed(p["got"]["audio"].decode()))
+        for kind, fname in p["sub_files"].items():
+            _dump(fname,
+                  fcup.expand_condensed(p["got"][kind].decode()))
         _dump("master.m3u8", fcup.rewrite_master(
-            p["master"], p["want"]["video"], p["want"].get("audio")))
+            p["master"], p["want"]["video"], p["want"].get("audio"),
+            p["sub_map"]))
         self._fcup_pending = None
         self.player.play(f"{self.hls_base}master.m3u8", p["start"])
 
@@ -181,6 +194,7 @@ class Session:
         self._fcup_pending = {
             "location": location, "start": start,
             "requests": {}, "want": {}, "got": {},
+            "sub_map": {}, "sub_files": {},
         }
         self._fcup_request(location)
 

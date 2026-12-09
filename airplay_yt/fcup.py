@@ -78,6 +78,33 @@ def pick_variant(master_text, max_height=1080):
     return uri, audio_uri
 
 
+def pick_subtitles(master_text):
+    """All TYPE=SUBTITLES renditions from a master m3u8.
+
+    Returns a list of dicts {group, name, lang, uri} — one per language.
+    YouTube delivers captions as WEBVTT media playlists referenced from
+    the master, fetched over FCUP like the audio rendition.
+    """
+    subs = []
+    for line in master_text.splitlines():
+        line = line.strip()
+        if not line.startswith("#EXT-X-MEDIA:"):
+            continue
+        attrs = _parse_attrs(line.split(":", 1)[1])
+        if attrs.get("TYPE") != "SUBTITLES":
+            continue
+        uri = attrs.get("URI")
+        if not uri:
+            continue
+        subs.append({
+            "group": attrs.get("GROUP-ID"),
+            "name": attrs.get("NAME", ""),
+            "lang": attrs.get("LANGUAGE", ""),
+            "uri": uri,
+        })
+    return subs
+
+
 def _parse_attrs(text):
     attrs = {}
     key = ""
@@ -136,11 +163,16 @@ def expand_condensed(text):
     return "\n".join(out)
 
 
-def rewrite_master(master_text, video_uri, audio_uri):
+def rewrite_master(master_text, video_uri, audio_uri, sub_map=None):
     """Rewrite the delivered master playlist to point at our local expanded
-    files, keeping all attributes (BANDWIDTH/CODECS) so ffmpeg associates
-    the audio rendition with the video variant. Other variants/renditions
-    are dropped — their mlhls:// URIs are dead."""
+    files, keeping all attributes (BANDWIDTH/CODECS/SUBTITLES) so ffmpeg
+    associates the renditions with the video variant. Other
+    variants/renditions are dropped — their mlhls:// URIs are dead.
+
+    sub_map: {original subtitle rendition URI -> local filename}."""
+    uri_map = dict(sub_map or {})
+    if audio_uri:
+        uri_map[audio_uri] = "audio.m3u8"
     out = []
     lines = master_text.split("\n")
     i = 0
@@ -158,9 +190,11 @@ def rewrite_master(master_text, video_uri, audio_uri):
             i = j + 1
             continue
         if line.startswith("#EXT-X-MEDIA:"):
-            if audio_uri and f'URI="{audio_uri}"' in line:
-                out.append(line.replace(
-                    f'URI="{audio_uri}"', 'URI="audio.m3u8"'))
+            for orig, local in uri_map.items():
+                if f'URI="{orig}"' in line:
+                    out.append(line.replace(
+                        f'URI="{orig}"', f'URI="{local}"'))
+                    break
             i += 1
             continue
         out.append(line)
