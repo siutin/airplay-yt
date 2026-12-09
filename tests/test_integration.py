@@ -78,3 +78,24 @@ mlhls://h/itag/229/mediadata.m3u8
     assert 'URI="https://tt/subs-en.m3u8"' in dumped["master.m3u8"]
     assert 'SUBTITLES="subs"' in dumped["master.m3u8"]
     s.player.play.assert_called_once()
+
+
+def test_skip_short_item_reports_ended(tmp_path, monkeypatch):
+    """An item whose playlist is below ads_seconds is never played —
+    /playback-info reports it completed so the phone advances."""
+    s = _mk_session()
+    s.ads_seconds = 75
+    _play(s)
+    master = b"""#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360
+mlhls://h/itag/229/mediadata.m3u8
+"""
+    # 3 x 4s = 12s total -> ad-like
+    media = b"#EXTM3U\n#EXTINF:4,\nhttps://cdn/a\n#EXTINF:4,\nhttps://cdn/b\n#EXTINF:4,\nhttps://cdn/c\n#EXT-X-ENDLIST\n"
+    s.fcup_deliver(1, "mlhls://h/master.m3u8", master)
+    s.fcup_deliver(2, "mlhls://h/itag/229/mediadata.m3u8", media)
+    s.player.play.assert_not_called()
+    import plistlib
+    info = plistlib.loads(s.playback_info_xml())
+    assert info["position"] == info["duration"] == 12.0
+    assert info["rate"] == 1.0

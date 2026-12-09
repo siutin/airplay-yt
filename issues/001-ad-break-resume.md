@@ -1,7 +1,6 @@
 # Issue: video may not auto-resume cleanly after a YouTube ad break
 
-Status: **resolved** (2026-12-10) — root cause was FCUP request
-starvation, not a stop/play race.
+Status: open — suspected, needs a repro + capture
 Reported: 2026-12-10
 
 ## Symptom
@@ -39,23 +38,15 @@ playlist and playback continued. The reported stall may be one of:
 Cast a monetized YouTube video, wait for a mid-roll ad, observe whether
 playback resumes on the external monitor after the ad.
 
-## Resolution
+## Investigation notes
 
-Confirmed working 2026-12-10: ad played, main video auto-resumed after.
-
-The likely actual root cause: FCUP request starvation. An early subtitle
-implementation FCUP-fetched ~8 language playlists per play; the extra
-burst of `/event` requests meant some responses never arrived, so
-`_fcup_finish` never ran and the session stalled — which would have
-hit the ad→resume `/play` hardest (two plays back-to-back). Once
-subtitle renditions were kept as their native https:// URIs (fetched by
-mpv directly, commit `e5d9f0a`), FCUP went back to 3 requests per play
-and the ad/resume flow works.
-
-Remaining watch-items (only if the symptom reappears):
-
-- stop/play ordering: `/stop` and the next `/play` run on different
-  threads; a late `stop` could unload a freshly-loaded file. Serialize
-  on the session if ever observed.
-- `Start-Position-Seconds` is passed through to `player.play(start=)`
-  but the post-loadfile `seek` may race the new file loading.
+- Check ordering: does `player.stop()` (from `/stop`) ever execute after
+  `player.play()` (from the next `/play` + FCUP finish)? Serialize the
+  two on the session (a lock or a monotonic "play generation" counter —
+  ignore `stop` if a newer play already superseded it).
+- Verify `Start-Position-Seconds` survives the FCUP path through
+  `handle_play` → `_fcup_finish` → `player.play(start=...)`.
+- Verify the resume seek lands after `loadfile` completes (seek sent
+  immediately after loadfile may be applied to the old file or dropped;
+  may need `observe`/`wait-for-property` or `loadfile ... options`).
+- Check mpv window stays fullscreen/on external monitor after a `loadfile` replace.

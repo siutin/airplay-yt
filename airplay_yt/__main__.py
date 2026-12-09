@@ -13,7 +13,8 @@ if __name__ == "__main__":
     pubs = discovery.advertise(name, port)
     try:
         server.run(port, player_cfg=cfg["player"],
-                   on_player_quit=lambda: config.save(cfg))
+                   on_player_quit=lambda: config.save(cfg),
+                   ads_seconds=cfg["ads"]["skip_shorter_than_seconds"])
     finally:
         for p in pubs:
             p.terminate()

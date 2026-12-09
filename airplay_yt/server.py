@@ -27,9 +27,15 @@ HLS_DIR = "/tmp/airplay-yt-hls"
 class Session:
     """One AirPlay session: the reverse channel + playback state."""
 
-    def __init__(self, player_cfg=None, on_player_quit=None):
+    # class-level defaults so tests constructing via __new__ still work
+    ads_seconds = 0        # skip items shorter than this
+    _skip_report = None    # fake EOF state for a skipped item
+
+    def __init__(self, player_cfg=None, on_player_quit=None,
+                 ads_seconds=0):
         self.player = MpvPlayer(cfg=player_cfg)
         self.player.on_quit = on_player_quit
+        self.ads_seconds = ads_seconds
         self.pairing = Pairing()          # device Ed25519 identity
         self.reverse_sock = None          # socket for POST /event (PTTH)
         self.apple_session_id = None
@@ -153,8 +159,17 @@ class Session:
 
     def _fcup_finish(self):
         p = self._fcup_pending
-        _dump("video.m3u8",
-              fcup.expand_condensed(p["got"]["video"].decode()))
+        video_text = fcup.expand_condensed(p["got"]["video"].decode())
+        dur = fcup.total_duration(video_text)
+        if self.ads_seconds and dur <= self.ads_seconds:
+            # ad-like item: report it instantly-ended so the phone
+            # advances its queue to the real video
+            log.info("skipping short item: %.1fs <= %ss (ad?)", dur,
+                     self.ads_seconds)
+            self._skip_report = {"duration": dur, "position": dur}
+            self._fcup_pending = None
+            return
+        _dump("video.m3u8", video_text)
         if "audio" in p["want"]:
             _dump("audio.m3u8",
                   fcup.expand_condensed(p["got"]["audio"].decode()))
@@ -165,6 +180,7 @@ class Session:
 
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
+        self._skip_report = None          # a real item supersedes a skip
         self.apple_session_id = headers.get("x-apple-session-id")
         doc = plistlib.loads(body)
         self.uuid = doc.get("uuid")
@@ -173,6 +189,7 @@ class Session:
         proc = doc.get("clientProcName", "?")
         log.info("play: uuid=%s location=%s start=%s proc=%s",
                  self.uuid, location, start, proc)
+        log.debug("play plist: %s", {k: (str(v)[:80]) for k, v in doc.items()})
 
         if location.startswith(("http://", "https://")):
             self.player.play(location, start)
@@ -188,15 +205,30 @@ class Session:
 
     # -- transport ------------------------------------------------------
     def playback_info_xml(self):
+        if self._skip_report:
+            # pretend the skipped item played to completion — the phone
+            # advances its queue to the next (real) item
+            d = self._skip_report["duration"]
+            info = {
+                "duration": float(d), "position": float(d), "rate": 1.0,
+                "readyToPlay": 1, "playbackBufferEmpty": 0,
+                "playbackBufferFull": 1, "playbackLikelyToKeepUp": 1,
+                "loadedTimeRanges": [{"start": 0.0, "duration": float(d)}],
+                "seekableTimeRanges": [{"start": 0.0, "duration": float(d)}],
+            }
+            return plistlib.dumps(info, fmt=plistlib.FMT_XML)
         st = self.player.status()
         if st is None:
             return b""    # like UxPlay: "playback_info not available"
         pos = st.get("position") or 0
         dur = st.get("duration") or 0
+        ended = dur > 0 and pos >= dur - 0.05
         info = {
             "duration": float(dur),
             "position": float(pos),
-            "rate": 0.0 if st.get("paused") else 1.0,
+            # keep rate=1 at end-of-item — AVPlayer does, and the phone
+            # needs it to advance the playback queue
+            "rate": 1.0 if ended else (0.0 if st.get("paused") else 1.0),
             "readyToPlay": 1,
             "playbackBufferEmpty": 0,
             "playbackBufferFull": 1,
@@ -356,7 +388,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._ok()
 
     def do_PUT(self):
-        log.info("PUT %s (%d bytes)", self.path, len(self._body()))
+        body = self._body()
+        log.info("PUT %s (%d bytes)", self.path, len(body))
+        if "setProperty" in self.path:
+            log.debug("setProperty body: %s", body[:300])
         return self._ok()
 
     def do_POST(self):
@@ -629,8 +664,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_ANNOUNCE = do_RECORD = do_FLUSH = do_TEARDOWN = do_OPTIONS
 
 
-def run(port=7000, player_cfg=None, on_player_quit=None):
-    session = Session(player_cfg=player_cfg, on_player_quit=on_player_quit)
+def run(port=7000, player_cfg=None, on_player_quit=None, ads_seconds=0):
+    session = Session(player_cfg=player_cfg, on_player_quit=on_player_quit,
+                      ads_seconds=ads_seconds)
     Handler.session = session
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
     log.info("airplay-yt listening on :%d", port)
