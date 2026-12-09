@@ -1,25 +1,69 @@
 """mpv lifecycle + JSON IPC control."""
 import json
+import logging
 import os
 import socket
 import subprocess
+
+log = logging.getLogger("airplay-yt")
 
 SOCK = "/tmp/airplay-yt-mpv.sock"
 FS_SCREEN = "2"  # mpv fs-screen index for external monitor on this machine
 
 
 class MpvPlayer:
-    def __init__(self, fs_screen=FS_SCREEN, sock=SOCK):
-        self.fs_screen = fs_screen
+    def __init__(self, fs_screen=FS_SCREEN, sock=SOCK, cfg=None):
+        """cfg: the "player" section of config (mode/screen/window_scale/
+        window_geometry). fs_screen is used if cfg has no "screen"."""
+        self.cfg = dict(cfg or {})
+        self.cfg.setdefault("mode", "fullscreen")
+        self.cfg.setdefault("screen", fs_screen)
+        self.cfg.setdefault("window_scale", 2.0)
+        self.cfg.setdefault("window_geometry", None)
+        self.fs_screen = self.cfg["screen"]
         self.sock = sock
         self.proc = None
+        self.on_quit = None  # called after window state is captured
+
+    def _window_args(self):
+        """mpv argv fragment for the configured window mode."""
+        mode = self.cfg["mode"]
+        if mode == "fullscreen":
+            return ["--fullscreen", f"--fs-screen={self.cfg['screen']}"]
+        if mode == "maximized":
+            return ["--window-maximized", f"--screen={self.cfg['screen']}"]
+        if mode == "windowed":
+            argv = [f"--screen={self.cfg['screen']}",
+                    f"--window-scale={self.cfg['window_scale']}"]
+            if self.cfg["window_geometry"]:
+                argv.append(f"--geometry={self.cfg['window_geometry']}")
+            return argv
+        raise ValueError(f"player.mode must be fullscreen|maximized|windowed"
+                         f", got {mode!r}")
+
+    def _capture_window_state(self):
+        """Best-effort: save the window's last placement into cfg."""
+        try:
+            x = self._ipc("get_property", "window-x").get("data")
+            y = self._ipc("get_property", "window-y").get("data")
+            scale = self._ipc("get_property", "current-window-scale")
+            scale = scale.get("data")
+            screen = self._ipc("get_property", "screen").get("data")
+        except OSError:
+            return
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            self.cfg["window_geometry"] = f"+{int(x)}+{int(y)}"
+        if isinstance(scale, (int, float)) and scale > 0:
+            self.cfg["window_scale"] = scale
+        if screen:
+            self.cfg["screen"] = str(screen)
 
     # -- lifecycle -----------------------------------------------------
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
     def play(self, url, start=0.0):
-        """Play url in a fullscreen mpv window on the target screen."""
+        """Play url in an mpv window per the configured mode."""
         if self.running():
             return self._ipc("loadfile", url, "replace")
         try:
@@ -27,7 +71,7 @@ class MpvPlayer:
         except FileNotFoundError:
             pass
         argv = [
-            "mpv", "--fullscreen", f"--fs-screen={self.fs_screen}",
+            "mpv", *self._window_args(),
             f"--input-ipc-server={self.sock}",
             "--ytdl-format=bestvideo[height<=?1080]+bestaudio/best",
             # HLS is per-segment HTTPS requests — cache aggressively so
@@ -45,6 +89,10 @@ class MpvPlayer:
         return {"launched": url}
 
     def stop(self):
+        if self.running() and self.cfg["mode"] == "windowed":
+            self._capture_window_state()
+            if self.on_quit:
+                self.on_quit()
         try:
             return self._ipc("quit")
         except OSError:

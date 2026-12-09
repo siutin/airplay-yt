@@ -25,6 +25,22 @@ UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
 
     ./run.sh          # add -v for debug logging
 
+## Config
+
+`~/.config/airplay-yt/config.json` (created with defaults on first run):
+
+    {
+      "player": {
+        "mode": "fullscreen",        // "fullscreen" | "maximized" | "windowed"
+        "screen": "2",               // mpv screen index/name (external monitor = "2")
+        "window_scale": 2.0,         // windowed: 2x video size
+        "window_geometry": null      // windowed: "+X+Y" position (X11)
+      }
+    }
+
+In `windowed` mode the last window position/scale/screen is captured on
+quit and written back, so the next cast opens where you left it.
+
 On the iPhone: YouTube app → cast icon → **AirPlay & Bluetooth devices** →
 **AirPlay-YT** → play a video. The phone's scrub bar / pause / volume drive
 mpv. (Picking it from Control Center audio gives an audio-only session —

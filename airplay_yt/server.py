@@ -27,8 +27,9 @@ HLS_DIR = "/tmp/airplay-yt-hls"
 class Session:
     """One AirPlay session: the reverse channel + playback state."""
 
-    def __init__(self):
-        self.player = MpvPlayer()
+    def __init__(self, player_cfg=None, on_player_quit=None):
+        self.player = MpvPlayer(cfg=player_cfg)
+        self.player.on_quit = on_player_quit
         self.pairing = Pairing()          # device Ed25519 identity
         self.reverse_sock = None          # socket for POST /event (PTTH)
         self.apple_session_id = None
@@ -626,8 +627,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_ANNOUNCE = do_RECORD = do_FLUSH = do_TEARDOWN = do_OPTIONS
 
 
-def run(port=7000):
-    session = Session()
+def run(port=7000, player_cfg=None, on_player_quit=None):
+    session = Session(player_cfg=player_cfg, on_player_quit=on_player_quit)
     Handler.session = session
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
     log.info("airplay-yt listening on :%d", port)

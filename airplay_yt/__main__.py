@@ -1,17 +1,19 @@
 import logging
 import sys
 
-from . import discovery, server
+from . import config, discovery, server
 
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.DEBUG if "-v" in sys.argv else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s")
+    cfg = config.load()
     name = "AirPlay-YT"
     port = 7000
     pubs = discovery.advertise(name, port)
     try:
-        server.run(port)
+        server.run(port, player_cfg=cfg["player"],
+                   on_player_quit=lambda: config.save(cfg))
     finally:
         for p in pubs:
             p.terminate()
