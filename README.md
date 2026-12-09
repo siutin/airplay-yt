@@ -37,8 +37,8 @@ UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
         "window_geometry": null      // windowed: "+X+Y" position (X11)
       },
       "ads": {
-        "skip_shorter_than_seconds": 0   // see issues/001 — phone rejects
-      },                                 // instant-EOF items; keep at 0
+        "skip_shorter_than_seconds": 0   // phone rejects instant-EOF
+      },                                 // items; keep at 0
       "subtitles": {
         "preferred_languages": ["cht", "chs", "eng"]   // first match wins
       }
