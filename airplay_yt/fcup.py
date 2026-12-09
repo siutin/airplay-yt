@@ -5,6 +5,7 @@ processing for YouTube's condensed-URL extension.
 Reference: UxPlay lib/fcup_request.h.
 """
 import plistlib
+import re
 
 _APPLE_TV_UA = (
     "AppleCoreMedia/1.0.0.11B554a (Apple TV; U; CPU OS 7_0_4 like Mac OS X; en_us"
@@ -58,7 +59,7 @@ def pick_variant(master_text, max_height=1080):
             attrs = _parse_attrs(line.split(":", 1)[1])
             if attrs.get("TYPE") == "AUDIO":
                 audio_groups.setdefault(
-                    attrs.get("GROUP-ID"), attrs.get("URI"))
+                    attrs.get("GROUP-ID"), []).append(attrs)
         elif line.startswith("#EXT-X-STREAM-INF:"):
             pending_attrs = _parse_attrs(line.split(":", 1)[1])
         elif line and not line.startswith("#") and pending_attrs is not None:
@@ -72,9 +73,20 @@ def pick_variant(master_text, max_height=1080):
         return None, None
     eligible = [v for v in variants if v[0] <= max_height] or variants
     height, _bw, uri, audio_group = max(eligible, key=lambda v: v[1])
-    audio_uri = audio_groups.get(audio_group) if audio_group else None
+
+    def pick_audio(rends):
+        # YouTube lists auto-dubbed tracks alongside the original; the
+        # phone marks the intended one DEFAULT=YES — prefer it so we
+        # don't grab e.g. an English dub by accident.
+        for r in rends:
+            if r.get("DEFAULT") == "YES":
+                return r.get("URI")
+        return rends[0].get("URI") if rends else None
+
+    rends = audio_groups.get(audio_group, []) if audio_group else []
+    audio_uri = pick_audio(rends)
     if audio_uri is None and audio_groups:
-        audio_uri = next(iter(audio_groups.values()))
+        audio_uri = pick_audio(next(iter(audio_groups.values())))
     return uri, audio_uri
 
 
@@ -103,6 +115,47 @@ def pick_subtitles(master_text):
             "uri": uri,
         })
     return subs
+
+
+# mpv-style pseudo language codes onto the BCP-47 tags YouTube emits:
+# cht = Chinese traditional (zh-TW/zh-Hant...), chs = simplified (zh-CN,
+# bare zh — YouTube's default "中文" is simplified).
+_CHT = {"zh-tw", "zh-hk", "zh-mo", "zh-hant"}
+_CHS = {"zh", "zh-cn", "zh-sg", "zh-my", "zh-hans"}
+
+# ISO-639-2 (what mpv slang/configs use) -> ISO-639-1/BCP-47 prefix
+_6392 = {"eng": "en", "zho": "zh", "chi": "zh", "jpn": "ja", "kor": "ko",
+         "fra": "fr", "fre": "fr", "deu": "de", "ger": "de", "spa": "es",
+         "por": "pt", "ita": "it", "vie": "vi", "tha": "th", "ind": "id",
+         "msa": "ms", "may": "ms", "rus": "ru", "ara": "ar", "hin": "hi"}
+
+
+def _lang_matches(lang, pref):
+    lang, pref = lang.lower(), pref.lower()
+    if pref == "cht":
+        return lang in _CHT or lang.startswith("zh-hant")
+    if pref == "chs":
+        return lang in _CHS or lang.startswith("zh-hans")
+    pref = _6392.get(pref, pref)
+    return lang == pref or lang.startswith(pref + "-")
+
+
+def preferred_subtitle(subs, prefs):
+    """First rendition matching the preference chain (e.g. cht->chs->eng),
+    or None when nothing matches."""
+    for pref in prefs:
+        for sub in subs:
+            if _lang_matches(sub["lang"], pref):
+                return sub
+    return None
+
+
+def _set_attr(line, key, value):
+    # attribute values may be quoted (URI="...") or bare (DEFAULT=YES)
+    pat = rf'({re.escape(key)}=)(?:"[^"]*"|[^,"]*)'
+    if re.search(pat, line):
+        return re.sub(pat, rf'\g<1>"{value}"', line, count=1)
+    return f'{line},{key}="{value}"'
 
 
 def _parse_attrs(text):
@@ -163,7 +216,7 @@ def expand_condensed(text):
     return "\n".join(out)
 
 
-def rewrite_master(master_text, video_uri, audio_uri):
+def rewrite_master(master_text, video_uri, audio_uri, default_sub=None):
     """Rewrite the delivered master playlist to point at our local expanded
     files, keeping all attributes (BANDWIDTH/CODECS/SUBTITLES) so ffmpeg
     associates the renditions with the video variant. TYPE=SUBTITLES
@@ -189,6 +242,12 @@ def rewrite_master(master_text, video_uri, audio_uri):
         if line.startswith("#EXT-X-MEDIA:"):
             attrs = _parse_attrs(line.split(":", 1)[1])
             if attrs.get("TYPE") == "SUBTITLES":
+                if default_sub is not None:
+                    # force exactly one DEFAULT=YES so mpv/ffmpeg picks
+                    # the preferred language without --slang guessing
+                    line = _set_attr(line, "DEFAULT",
+                                     "YES" if attrs.get("URI") == default_sub
+                                     else "NO")
                 out.append(line)  # keep https:// timedtext URI as-is
             elif audio_uri and f'URI="{audio_uri}"' in line:
                 out.append(line.replace(

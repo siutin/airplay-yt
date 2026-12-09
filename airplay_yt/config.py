@@ -19,7 +19,10 @@ DEFAULTS = {
     "player": {
         # "fullscreen" | "maximized" | "windowed"
         "mode": "fullscreen",
-        # mpv --screen/--fs-screen index or display name; "2" is the external monitor
+        # mpv --screen/--fs-screen: display index in compositor
+        # enumeration order ("2" = HDMI-1 = the external monitor on this machine;
+        # GNOME mutter order: DP-2, DP-3, HDMI-1). This mpv build does
+        # not accept output names, only indices 0-32 / all / current.
         "screen": "2",
         # windowed mode only: --window-scale (2.0 = 2x video size)
         "window_scale": 2.0,
@@ -34,6 +37,12 @@ DEFAULTS = {
         # retries the same item instead of advancing, so this is off by
         # default. Also skips real short content (e.g. Shorts).
         "skip_shorter_than_seconds": 0,
+    },
+    "subtitles": {
+        # first matching rendition is marked DEFAULT so mpv auto-enables
+        # it; others stay selectable. cht/chs = traditional/simplified
+        # Chinese (mpv-style codes), rest are BCP-47 prefixes.
+        "preferred_languages": ["cht", "chs", "eng"],
     },
 }
 

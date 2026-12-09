@@ -118,3 +118,50 @@ mlhls://h/v1
     assert 'URI="https://tt/sen.m3u8"' in out  # https URI kept as-is
     assert 'URI="audio.m3u8"' in out
     assert 'SUBTITLES="subs"' in out
+
+
+def test_preferred_subtitle_fallback():
+    subs = [
+        {"lang": "zh-TW", "uri": "u1", "name": "中文（台灣）"},
+        {"lang": "en", "uri": "u2", "name": "English"},
+        {"lang": "ja", "uri": "u3", "name": "日本語"},
+    ]
+    assert fcup.preferred_subtitle(subs, ["cht", "chs", "eng"])["uri"] == "u1"
+
+
+def test_preferred_subtitle_fallback_order():
+    subs = [{"lang": "zh", "uri": "u1"}, {"lang": "en", "uri": "u2"}]
+    # no traditional Chinese -> falls back to simplified (bare zh)
+    assert fcup.preferred_subtitle(subs, ["cht", "chs", "eng"])["uri"] == "u1"
+    # zh must not satisfy cht directly
+    assert fcup.preferred_subtitle(subs, ["cht"]) is None
+
+
+def test_preferred_subtitle_english_region():
+    subs = [{"lang": "en-GB", "uri": "u1"}, {"lang": "fr", "uri": "u2"}]
+    assert fcup.preferred_subtitle(subs, ["eng"])["uri"] == "u1"
+
+
+def test_rewrite_master_marks_default_subtitle():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="繁中",LANGUAGE="zh-TW",URI="https://tt/szh.m3u8",DEFAULT=NO
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",LANGUAGE="en",URI="https://tt/sen.m3u8",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=100,SUBTITLES="s"
+mlhls://h/v1
+"""
+    out = fcup.rewrite_master(master, "mlhls://h/v1", None,
+                              default_sub="https://tt/szh.m3u8")
+    zh, en = [l for l in out.splitlines()
+              if l.startswith("#EXT-X-MEDIA")]
+    assert 'DEFAULT="YES"' in zh and 'DEFAULT="NO"' in en
+
+
+def test_pick_variant_prefers_default_audio():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/dub-en",LANGUAGE="en",NAME="English",DEFAULT=NO,AUTOSELECT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="mlhls://h/orig-ja",LANGUAGE="ja",NAME="日本語",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=100,AUDIO="a"
+mlhls://h/v1
+"""
+    video, audio = fcup.pick_variant(master)
+    assert audio == "mlhls://h/orig-ja"

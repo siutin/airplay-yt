@@ -29,13 +29,15 @@ class Session:
 
     # class-level defaults so tests constructing via __new__ still work
     ads_seconds = 0        # skip items shorter than this
+    sub_langs = ()         # preferred subtitle languages, in order
     _skip_report = None    # fake EOF state for a skipped item
 
     def __init__(self, player_cfg=None, on_player_quit=None,
-                 ads_seconds=0):
+                 ads_seconds=0, sub_langs=()):
         self.player = MpvPlayer(cfg=player_cfg)
         self.player.on_quit = on_player_quit
         self.ads_seconds = ads_seconds
+        self.sub_langs = tuple(sub_langs)
         self.pairing = Pairing()          # device Ed25519 identity
         self.reverse_sock = None          # socket for POST /event (PTTH)
         self.apple_session_id = None
@@ -173,8 +175,13 @@ class Session:
         if "audio" in p["want"]:
             _dump("audio.m3u8",
                   fcup.expand_condensed(p["got"]["audio"].decode()))
+        pref = fcup.preferred_subtitle(
+            fcup.pick_subtitles(p["master"]), self.sub_langs)
+        if pref:
+            log.info("default subtitle: %s %s", pref["lang"], pref["name"])
         _dump("master.m3u8", fcup.rewrite_master(
-            p["master"], p["want"]["video"], p["want"].get("audio")))
+            p["master"], p["want"]["video"], p["want"].get("audio"),
+            default_sub=pref["uri"] if pref else None))
         self._fcup_pending = None
         self.player.play(f"{self.hls_base}master.m3u8", p["start"])
 
@@ -664,9 +671,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_ANNOUNCE = do_RECORD = do_FLUSH = do_TEARDOWN = do_OPTIONS
 
 
-def run(port=7000, player_cfg=None, on_player_quit=None, ads_seconds=0):
+def run(port=7000, player_cfg=None, on_player_quit=None, ads_seconds=0,
+        sub_langs=()):
     session = Session(player_cfg=player_cfg, on_player_quit=on_player_quit,
-                      ads_seconds=ads_seconds)
+                      ads_seconds=ads_seconds, sub_langs=sub_langs)
     Handler.session = session
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
     log.info("airplay-yt listening on :%d", port)
