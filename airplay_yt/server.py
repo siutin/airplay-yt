@@ -34,6 +34,8 @@ class Session:
         self.apple_session_id = None
         self.uuid = None
         self.fcup_id = 0
+        self._fcup_data = {}              # request_id -> playlist bytes
+        self._fcup_cond = threading.Condition()
         self.udp_socks = []               # keep-alive sockets for reported ports
         os.makedirs(HLS_DIR, exist_ok=True)
 
@@ -91,14 +93,30 @@ class Session:
         self.reverse_sock = sock
 
     def fcup_get(self, url):
-        """Ask the client for a playlist; return (headers_text, body_bytes)."""
+        """Ask the client for a playlist; return (headers_text, body_bytes).
+
+        The POST /event goes out on the reverse channel; the playlist body
+        comes back separately as `POST /action` (type=unhandledURLResponse)
+        on the main channel — see UxPlay http_handler_action."""
         assert self.reverse_sock is not None, "no reverse channel"
         self.fcup_id += 1
-        req = fcup.http_event_request(url, self.fcup_id, self.apple_session_id)
-        self.reverse_sock.sendall(req)
-        resp = _read_http_response(self.reverse_sock)
-        header, _, body = resp.partition(b"\r\n\r\n")
-        return header.decode("latin1"), body
+        rid = self.fcup_id
+        req = fcup.http_event_request(url, rid, self.apple_session_id)
+        with self._fcup_cond:
+            self._fcup_data.pop(rid, None)
+            self.reverse_sock.sendall(req)
+            got = self._fcup_cond.wait_for(
+                lambda: rid in self._fcup_data, timeout=8)
+        return "", self._fcup_data.pop(rid, b"") if got else b""
+
+    def fcup_deliver(self, request_id, url, data):
+        """Called by POST /action handler with the client's playlist body."""
+        with self._fcup_cond:
+            if request_id is not None:
+                self._fcup_data[request_id] = data
+            else:  # match by URL if the client omitted the request id
+                self._fcup_data[self.fcup_id] = data
+            self._fcup_cond.notify_all()
 
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
@@ -139,7 +157,9 @@ class Session:
 
     # -- transport ------------------------------------------------------
     def playback_info_xml(self):
-        st = self.player.status() or {}
+        st = self.player.status()
+        if st is None:
+            return b""    # like UxPlay: "playback_info not available"
         pos = st.get("position") or 0
         dur = st.get("duration") or 0
         info = {
@@ -331,7 +351,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._handle_pairsetup(body)
         if path == "/pair-verify":
             return self._handle_pairverify(body)
+        if path == "/action":
+            return self._handle_action(body)
         log.info("POST %s -> stub", path)
+        return self._ok()
+
+    def _handle_action(self, body):
+        """Client pushes FCUP playlist responses here (unhandledURLResponse)."""
+        try:
+            doc = plistlib.loads(body)
+        except Exception:
+            log.warning("/action: unparseable body %dB", len(body))
+            return self._ok()
+        params = doc.get("params") or {}
+        if doc.get("type") == "unhandledURLResponse":
+            data = params.get("FCUP_Response_Data") or b""
+            url = params.get("FCUP_Response_URL")
+            rid = params.get("FCUP_Response_RequestID")
+            status = params.get("FCUP_Response_StatusCode")
+            log.info("/action FCUP resp id=%s url=%s status=%s %dB",
+                     rid, url, status, len(data))
+            self.session.fcup_deliver(rid, url, data)
+        else:
+            log.info("/action type=%s", doc.get("type"))
         return self._ok()
 
     def _octets(self, body):
@@ -429,10 +471,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Upgrade", "PTTH/1.0")
         self.end_headers()
         self.wfile.flush()
-        # dup keeps the TCP connection alive after the handler's own
-        # socket is closed at end of request processing
+        # dup keeps the TCP connection alive for our use. Then close the
+        # handler's fd directly — a plain close() just drops our reference
+        # (no FIN, no shutdown), while the dup'd socket keeps the link up.
+        # The handler loop must also stop or it races fcup reads.
         fd = os.dup(self.connection.fileno())
         self.session.set_reverse(socket.socket(fileno=fd))
+        self.close_connection = True
+        self.connection.close()
         log.info("reverse channel established")
 
     # -- RTSP stubs (RAOP-style methods iOS may send) ---------------------

@@ -46,10 +46,20 @@ class MpvPlayer:
 
     # -- transport controls --------------------------------------------
     def pause(self, paused):
-        return self._ipc("set_property", "pause", bool(paused))
+        if not self.running():
+            return {"error": "not running"}
+        try:
+            return self._ipc("set_property", "pause", bool(paused))
+        except OSError:
+            return {"error": "ipc failed"}
 
     def seek(self, position):
-        return self._ipc("seek", float(position), "absolute")
+        if not self.running():
+            return {"error": "not running"}
+        try:
+            return self._ipc("seek", float(position), "absolute")
+        except OSError:
+            return {"error": "ipc failed"}
 
     def volume(self):
         """Current volume in AirPlay dB scale (-30..0)."""

@@ -31,6 +31,7 @@ def test_ipc_command_mapping(tmp_path):
     sock = str(tmp_path / "t.sock")
     received = _fake_ipc_server(sock, [{"error": "success"}] * 3)
     p = MpvPlayer(sock=sock)
+    p.running = lambda: True    # fake a live mpv so transport calls go through
     p.pause(True)
     p.seek(42.5)
     __import__("time").sleep(0.2)

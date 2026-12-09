@@ -155,10 +155,9 @@ def test_fpsetup_bad_length_rejected():
     httpd.shutdown()
 
 
-def test_playback_info_defaults_when_idle():
+def test_playback_info_empty_when_idle():
+    """UxPlay returns a bare 200 with no body when nothing is playing."""
     session = Session.__new__(Session)
     session.player = unittest.mock.Mock()
     session.player.status.return_value = None
-    doc = plistlib.loads(session.playback_info_xml())
-    assert doc["duration"] == 0
-    assert doc["seekableTimeRanges"][0]["duration"] == 0
+    assert session.playback_info_xml() == b""
