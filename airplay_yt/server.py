@@ -34,8 +34,7 @@ class Session:
         self.apple_session_id = None
         self.uuid = None
         self.fcup_id = 0
-        self._fcup_data = {}              # request_id -> playlist bytes
-        self._fcup_cond = threading.Condition()
+        self._fcup_pending = None         # active mlhls fetch state
         self.udp_socks = []               # keep-alive sockets for reported ports
         os.makedirs(HLS_DIR, exist_ok=True)
 
@@ -92,31 +91,67 @@ class Session:
                 pass
         self.reverse_sock = sock
 
-    def fcup_get(self, url):
-        """Ask the client for a playlist; return (headers_text, body_bytes).
+    # -- FCUP playlist fetch state machine -------------------------------
+    # POST /event goes out on the reverse channel; each POST /action on the
+    # main channel delivers one playlist body and triggers the next request,
+    # exactly like UxPlay's http_handler_action. /play never blocks.
 
-        The POST /event goes out on the reverse channel; the playlist body
-        comes back separately as `POST /action` (type=unhandledURLResponse)
-        on the main channel — see UxPlay http_handler_action."""
+    def _fcup_request(self, url):
         assert self.reverse_sock is not None, "no reverse channel"
         self.fcup_id += 1
-        rid = self.fcup_id
-        req = fcup.http_event_request(url, rid, self.apple_session_id)
-        with self._fcup_cond:
-            self._fcup_data.pop(rid, None)
-            self.reverse_sock.sendall(req)
-            got = self._fcup_cond.wait_for(
-                lambda: rid in self._fcup_data, timeout=8)
-        return "", self._fcup_data.pop(rid, b"") if got else b""
+        req = fcup.http_event_request(
+            url, self.fcup_id, self.apple_session_id)
+        self.reverse_sock.sendall(req)
+        self._fcup_pending["requests"][self.fcup_id] = url
+        log.debug("fcup req id=%d %s", self.fcup_id, url)
 
     def fcup_deliver(self, request_id, url, data):
-        """Called by POST /action handler with the client's playlist body."""
-        with self._fcup_cond:
-            if request_id is not None:
-                self._fcup_data[request_id] = data
-            else:  # match by URL if the client omitted the request id
-                self._fcup_data[self.fcup_id] = data
-            self._fcup_cond.notify_all()
+        """POST /action arrived with a playlist body -> drive next step."""
+        p = self._fcup_pending
+        if not p:
+            log.info("fcup resp with no pending play (url=%s)", url)
+            return
+        url = url or p["requests"].pop(request_id, None)
+        if not url:
+            p["requests"].pop(request_id, None)
+            log.info("fcup resp id=%s url unknown, %dB", request_id, len(data))
+            return
+        p["requests"].pop(request_id, None)
+        log.info("fcup resp %s -> %dB", url, len(data))
+
+        if url.endswith("/master.m3u8"):
+            video_rel, audio_rel = fcup.pick_variant(data.decode())
+            log.info("variants: video=%s audio=%s", video_rel, audio_rel)
+            base = url.rsplit("/", 1)[0] + "/"
+            for kind, rel in (("video", video_rel), ("audio", audio_rel)):
+                if not rel:
+                    continue
+                # urljoin won't resolve refs on unknown schemes like mlhls://
+                full = rel if "://" in rel else base + rel
+                p["want"][kind] = full
+                self._fcup_request(full)
+            return
+
+        # media playlist body
+        if url == p["want"].get("video"):
+            p["got"]["video"] = data
+        elif url == p["want"].get("audio"):
+            p["got"]["audio"] = data
+        else:
+            log.info("fcup resp for unexpected url %s", url)
+            return
+        if set(p["want"]) == set(p["got"]):
+            self._fcup_finish()
+
+    def _fcup_finish(self):
+        p = self._fcup_pending
+        _dump("video.m3u8", p["got"]["video"].decode())
+        has_audio = "audio" in p["want"]
+        if has_audio:
+            _dump("audio.m3u8", p["got"]["audio"].decode())
+        _dump("master.m3u8", fcup.local_master(has_audio))
+        self._fcup_pending = None
+        self.player.play(f"file://{HLS_DIR}/master.m3u8", p["start"])
 
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
@@ -133,27 +168,13 @@ class Session:
             self.player.play(location, start)
             return
 
-        # YouTube path: mlhls://<host>/<prefix>/master.m3u8 — fetch playlist
-        # from the client itself via FCUP.
-        master = self._fetch(location)
-        video_rel, audio_rel = fcup.pick_variant(master.decode())
-        log.info("variants: video=%s audio=%s", video_rel, audio_rel)
-        base = location.rsplit("/", 1)[0] + "/"
-        video_uri = urllib.parse.urljoin(base, video_rel)
-
-        video_m3u8 = self._fetch(video_uri).decode()
-        _dump("video.m3u8", video_m3u8)
-        has_audio = bool(audio_rel)
-        if has_audio:
-            audio_uri = urllib.parse.urljoin(base, audio_rel)
-            _dump("audio.m3u8", self._fetch(audio_uri).decode())
-        _dump("master.m3u8", fcup.local_master(has_audio))
-        self.player.play(f"file://{HLS_DIR}/master.m3u8", start)
-
-    def _fetch(self, url):
-        headers, body = self.fcup_get(url)
-        log.debug("fcup GET %s -> %d bytes", url, len(body))
-        return body
+        # YouTube path: mlhls://<host>/<prefix>/master.m3u8 — kick off the
+        # FCUP fetch; /action deliveries drive it to completion.
+        self._fcup_pending = {
+            "location": location, "start": start,
+            "requests": {}, "want": {}, "got": {},
+        }
+        self._fcup_request(location)
 
     # -- transport ------------------------------------------------------
     def playback_info_xml(self):
