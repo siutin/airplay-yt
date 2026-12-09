@@ -32,8 +32,10 @@ class MpvPlayer:
             "--ytdl-format=bestvideo[height<=?1080]+bestaudio/best",
             # HLS is per-segment HTTPS requests — cache aggressively so
             # fetch latency doesn't stutter playback
-            "--cache=yes", "--demuxer-max-bytes=500MiB",
-            "--demuxer-readahead-secs=20",
+            "--cache=yes", "--demuxer-max-bytes=1GiB",
+            "--demuxer-readahead-secs=60",
+            # expanded YT segments have no file extension
+            "--demuxer-lavf-o=extension_picky=0",
             "--hwdec=auto-safe", "--really-quiet",
         ]
         if start:

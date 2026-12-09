@@ -11,6 +11,7 @@ def _mk_session(player=None):
     s.reverse_sock.sendall = unittest.mock.Mock()
     s.fcup_id = 0
     s._fcup_pending = None
+    s.hls_base = "http://127.0.0.1:0/"
     s.apple_session_id = "sess"
     s.uuid = None
     s.player = player or unittest.mock.Mock()
@@ -42,7 +43,7 @@ itag/229/mediadata.m3u8
     assert s.reverse_sock.sendall.call_count == 2
     s.fcup_deliver(2, "mlhls://h/itag/229/mediadata.m3u8", media)
     played = s.player.play.call_args[0][0]
-    assert played.startswith("file://")
+    assert played.endswith("master.m3u8")
     assert s.player.play.call_args[0][1] == 3.0
 
 

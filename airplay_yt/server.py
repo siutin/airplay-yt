@@ -37,6 +37,9 @@ class Session:
         self._fcup_pending = None         # active mlhls fetch state
         self.udp_socks = []               # keep-alive sockets for reported ports
         os.makedirs(HLS_DIR, exist_ok=True)
+        # ffmpeg refuses https:// segments inside a file:// playlist
+        # (protocol whitelist), so playlists are served over localhost HTTP
+        self.hls_base = _serve_hls_dir(HLS_DIR)
 
     def bind_udp(self):
         """Bind a UDP socket, keep it open, return the socket."""
@@ -155,7 +158,7 @@ class Session:
         _dump("master.m3u8", fcup.rewrite_master(
             p["master"], p["want"]["video"], p["want"].get("audio")))
         self._fcup_pending = None
-        self.player.play(f"file://{HLS_DIR}/master.m3u8", p["start"])
+        self.player.play(f"{self.hls_base}master.m3u8", p["start"])
 
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
@@ -201,6 +204,20 @@ class Session:
                 {"start": 0.0, "duration": float(dur)}],
         }
         return plistlib.dumps(info, fmt=plistlib.FMT_XML)
+
+
+def _serve_hls_dir(directory):
+    """Tiny localhost HTTP server exposing the generated playlists.
+
+    Returns the base URL (http://127.0.0.1:<port>/)."""
+    import functools
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=directory)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{httpd.server_address[1]}/"
 
 
 def _dump(name, text):
