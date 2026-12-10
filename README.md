@@ -5,6 +5,16 @@ YouTube app and it plays fullscreen in **mpv** on the external monitor.
 No GStreamer, no AirPlay SDK — the session layer was hand-rolled against
 UxPlay's wire behavior. See `REPORT.md` for the full protocol write-up.
 
+## Requirements
+
+- **Linux, Wayland** — developed and tested on GNOME Wayland only.
+  `avahi-publish-service` (mDNS) and the systemd unit are Linux-specific,
+  and mpv screen selection (`fs-screen` indices) is Wayland/X11
+  dependent. Other platforms / sessions are untested.
+- `python3` (stdlib only), `mpv`, `avahi-utils`
+  (`avahi-publish-service`)
+- iPhone YouTube app on the same LAN
+
 ## Layout
 
     airplay_yt/
