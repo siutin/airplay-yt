@@ -30,6 +30,9 @@ class Session:
 
     # class-level defaults so tests constructing via __new__ still work
     sub_langs = ()         # preferred subtitle languages, in order
+    reverse_sock = None    # socket for POST /event (PTTH)
+    _ended = False         # current queue item finished (until next /play)
+    _ended_signal = False  # True once, on the ended transition itself
 
     def __init__(self, player_cfg=None, on_player_quit=None,
                  sub_langs=()):
@@ -182,11 +185,13 @@ class Session:
         """Cast session over — drop pending fetches and close mpv so its
         window disappears too (it respawns on the next cast)."""
         self._fcup_pending = None
+        self._ended = False
         self.player.quit()
 
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
         self.apple_session_id = headers.get("x-apple-session-id")
+        self._ended = False              # next queue item arrived
         doc = plistlib.loads(body)
         self.uuid = doc.get("uuid")
         location = doc.get("Content-Location", "")
@@ -213,6 +218,10 @@ class Session:
         """XML body for GET /playback-info; None means the item finished —
         the handler then disconnects (UxPlay's cue for the phone to
         advance its queue)."""
+        if self._ended:
+            # UxPlay reports duration=-1 until the next /play — every poll
+            # gets a disconnect, not just the first one.
+            return None
         st = self.player.status()
         if st is None:
             return b""    # like UxPlay: "playback_info not available"
@@ -221,7 +230,15 @@ class Session:
         if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
             log.info("item ended (pos=%.2f dur=%.2f eof=%s) — "
                      "disconnecting playback-info", pos, dur, st.get("eof"))
+            self._ended = True
+            self._ended_signal = True   # handler drops all connections
             self.player.stop()
+            if self.reverse_sock:
+                try:
+                    self.reverse_sock.close()
+                except OSError:
+                    pass
+                self.reverse_sock = None
             return None   # ended → close the connection (UxPlay behaviour)
         log.debug("playback-info: pos=%.2f dur=%.2f paused=%s eof=%s",
                   pos, dur, st.get("paused"), st.get("eof"))
@@ -319,6 +336,15 @@ def _read_http_response(sock):
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     session = None  # set by run()
+    live = set()    # active connection handlers
+
+    def setup(self):
+        super().setup()
+        type(self).live.add(self)
+
+    def finish(self):
+        type(self).live.discard(self)
+        super().finish()
 
     # -- helpers --------------------------------------------------------
     def parse_request(self):
@@ -356,6 +382,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *a):
         log.info("%s %s", self.address_string(), fmt % a)
 
+    def _close_other_connections(self):
+        """UxPlay's raop_remove_hls_connections(): when an item ends every
+        connection on the AirPlay channel is dropped — the client rebuilds
+        the session before sending the next queue item. Without this the
+        phone's leftover keep-alive connections seem to stall it."""
+        for h in list(type(self).live):
+            if h is self:
+                continue
+            h.close_connection = True
+            try:
+                h.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     # -- dispatch -------------------------------------------------------
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
@@ -368,6 +408,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True
+                if getattr(self.session, "_ended_signal", None) is True:
+                    self.session._ended_signal = False
+                    self._close_other_connections()
                 return
             return self._ok(xml)
         if path == "/info":

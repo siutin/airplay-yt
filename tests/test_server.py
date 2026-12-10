@@ -179,13 +179,35 @@ def test_playback_info_empty_when_idle():
 
 def test_playback_info_eof_disconnects():
     """At item end UxPlay answers the poll by closing the connection —
-    the client's cue to advance its queue — and resets the player."""
+    the client's cue to advance its queue — and resets the player.
+    It keeps disconnecting (duration=-1) until the next /play."""
     session = Session.__new__(Session)
     session.player = unittest.mock.Mock()
     session.player.status.return_value = {
         "position": 10.0, "duration": 10.0, "paused": False, "eof": True}
     assert session.playback_info_xml() is None
+    assert session._ended is True
+    assert session._ended_signal is True
     session.player.stop.assert_called_once()
+    # UxPlay reports duration=-1 until the next /play: every poll
+    # disconnects, even if the player would answer something now.
+    session.player.status.return_value = {
+        "position": 0.0, "duration": 0.0, "paused": False, "eof": False}
+    assert session.playback_info_xml() is None
+    session.player.status.return_value = None
+    assert session.playback_info_xml() is None
+
+
+def test_play_clears_ended_state():
+    """A new /play re-arms playback-info after an item ended."""
+    session = Session.__new__(Session)
+    session._ended = True
+    session.player = unittest.mock.Mock()
+    body = plistlib.dumps({"uuid": "u1",
+                           "Content-Location": "https://x/v.m3u8"},
+                          fmt=plistlib.FMT_BINARY)
+    session.handle_play({"x-apple-session-id": "s1"}, body)
+    assert session._ended is False
 
 
 def test_strip_range_param():
