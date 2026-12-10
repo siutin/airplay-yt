@@ -124,9 +124,10 @@ class MpvPlayer:
         """Load url into the persistent mpv instance."""
         if not self.ensure():
             return {"error": "mpv unavailable"}
-        resp = self._ipc("loadfile", url, "replace")
-        if start:
-            self._ipc("seek", float(start), "absolute")
+        # start via loadfile options — a separate seek races demux open
+        # and gets discarded, restarting the video at 0
+        resp = self._ipc("loadfile", url, "replace", -1,
+                         {"start": f"+{start}"} if start else {})
         return {"launched": url, "resp": resp.get("error")}
 
     def stop(self):

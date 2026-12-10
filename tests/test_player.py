@@ -108,9 +108,9 @@ def test_window_screen_by_name(tmp_path, monkeypatch):
 
 def test_play_reuses_live_instance(tmp_path, monkeypatch):
     """When the IPC socket answers, play() must NOT spawn a new mpv —
-    it just sends loadfile + seek."""
+    it just sends loadfile with the start option."""
     sock = str(tmp_path / "t.sock")
-    # mpv-version probe x2 (play->ensure), loadfile, seek
+    # mpv-version probe x2 (play->ensure), loadfile
     received = _fake_ipc_server(
         sock, [{"error": "success"}] * 3)
     spawned = []
@@ -128,8 +128,9 @@ def test_play_reuses_live_instance(tmp_path, monkeypatch):
     __import__("time").sleep(0.2)
     assert spawned == [], "play() must not spawn a second mpv"
     cmds = [r["command"] for r in received]
-    assert ["loadfile", "http://x/master.m3u8", "replace"] in cmds
-    assert ["seek", 30.0, "absolute"] in cmds
+    assert ["loadfile", "http://x/master.m3u8", "replace", -1,
+            {"start": "+30"}] in cmds
+    assert not any(c[0] == "seek" for c in cmds)
 
 
 def test_stop_captures_window_state(tmp_path):
