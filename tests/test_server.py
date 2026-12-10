@@ -70,6 +70,7 @@ def test_teardown_quits_player():
     r = c.getresponse()
     assert r.status == 200
     r.read()
+    __import__("time").sleep(0.2)  # teardown runs after the reply flushes
     session.teardown.assert_called_once()
     httpd.shutdown()
 
@@ -185,3 +186,43 @@ def test_playback_info_eof_disconnects():
         "position": 10.0, "duration": 10.0, "paused": False, "eof": True}
     assert session.playback_info_xml() is None
     session.player.stop.assert_called_once()
+
+
+def test_strip_range_param():
+    assert srv._strip_range_param(
+        "https://tt/x?v=1&range=0-600&fmt=vtt") == \
+        "https://tt/x?v=1&fmt=vtt"
+    assert srv._strip_range_param(
+        "https://tt/x?v=1&range=0-600") == "https://tt/x?v=1"
+    assert srv._strip_range_param("https://tt/x?v=1") == "https://tt/x?v=1"
+
+
+def test_fetch_local_subs(tmp_path, monkeypatch):
+    """Timedtext playlists are fetched server-side and rewritten as a
+    single-segment local VOD playlist with the range param stripped —
+    ranged timedtext requests return empty VTTs from YouTube."""
+    playlist = ("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:DVR\n"
+                "#EXT-X-TARGETDURATION:601\n"
+                "#EXTINF:601.000,\n"
+                "https://tt/seg.vtt?fmt=vtt&range=0-600\n")
+
+    class _Resp:
+        def read(self):
+            return playlist.encode()
+
+    monkeypatch.setattr(srv.urllib.request, "urlopen",
+                        lambda *a, **k: _Resp())
+    monkeypatch.setattr(srv, "HLS_DIR", str(tmp_path))
+    m = srv._fetch_local_subs([{"lang": "en", "uri": "https://tt/pl.m3u8"}])
+    assert m == {"https://tt/pl.m3u8": "subs-0.m3u8"}
+    out = (tmp_path / "subs-0.m3u8").read_text()
+    assert "https://tt/seg.vtt?fmt=vtt\n" in out
+    assert "#EXT-X-PLAYLIST-TYPE:VOD" in out
+    assert "#EXT-X-ENDLIST" in out
+
+
+def test_fetch_local_subs_failure_is_skipped(monkeypatch):
+    monkeypatch.setattr(srv.urllib.request, "urlopen",
+                        unittest.mock.Mock(side_effect=OSError("boom")))
+    assert srv._fetch_local_subs(
+        [{"lang": "en", "uri": "https://tt/pl.m3u8"}]) == {}

@@ -13,6 +13,7 @@ import socket
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 from . import discovery, fcup
 from .fairplay import FairPlay
@@ -163,13 +164,14 @@ class Session:
         if "audio" in p["want"]:
             _dump("audio.m3u8",
                   fcup.expand_condensed(p["got"]["audio"].decode()))
-        pref = fcup.preferred_subtitle(
-            fcup.pick_subtitles(p["master"]), self.sub_langs)
+        subs = fcup.pick_subtitles(p["master"])
+        pref = fcup.preferred_subtitle(subs, self.sub_langs)
         if pref:
             log.info("default subtitle: %s %s", pref["lang"], pref["name"])
+        sub_map = _fetch_local_subs(subs) if subs else {}
         _dump("master.m3u8", fcup.rewrite_master(
             p["master"], p["want"]["video"], p["want"].get("audio"),
-            default_sub=pref["uri"] if pref else None))
+            default_sub=pref["uri"] if pref else None, sub_map=sub_map))
         self._fcup_pending = None
         total = sum(float(m.group(1)) for m in
                     re.finditer(r"#EXTINF:([\d.]+)", video_text))
@@ -257,6 +259,40 @@ def _dump(name, text):
     os.makedirs(HLS_DIR, exist_ok=True)
     with open(os.path.join(HLS_DIR, name), "w") as f:
         f.write(text)
+
+
+def _strip_range_param(url):
+    """Drop the `range` query param — YouTube's timedtext API returns an
+    empty VTT for ranged requests; un-ranged it returns the full track."""
+    url = re.sub(r"([?&])range=[^&]*&", r"\1", url)
+    return re.sub(r"[?&]range=[^&]*$", "", url)
+
+
+def _fetch_local_subs(renditions):
+    """Fetch each timedtext playlist and rewrite it as a local
+    single-segment VOD playlist pointing at the range-less (full-track)
+    VTT URL. Returns {original_uri: local_playlist_name}."""
+    sub_map = {}
+    for i, r in enumerate(renditions):
+        try:
+            text = urllib.request.urlopen(r["uri"], timeout=5) \
+                .read().decode()
+            segs = [l.strip() for l in text.splitlines()
+                    if l.strip() and not l.startswith("#")]
+            if not segs:
+                continue
+            dur = sum(float(m.group(1)) for m in
+                      re.finditer(r"#EXTINF:([\d.]+)", text)) or 600
+            name = f"subs-{i}.m3u8"
+            _dump(name, "\n".join([
+                "#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
+                f"#EXT-X-TARGETDURATION:{int(dur)}",
+                f"#EXTINF:{dur:.3f},", _strip_range_param(segs[0]),
+                "#EXT-X-ENDLIST", ""]))
+            sub_map[r["uri"]] = name
+        except Exception as e:
+            log.warning("subtitle %s fetch failed: %s", r["lang"], e)
+    return sub_map
 
 
 def _read_http_response(sock):

@@ -142,6 +142,19 @@ def test_preferred_subtitle_english_region():
     assert fcup.preferred_subtitle(subs, ["eng"])["uri"] == "u1"
 
 
+def test_rewrite_master_sub_map_localizes_subs():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="https://tt/sen.m3u8",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="繁中",LANGUAGE="zh-TW",URI="https://tt/szh.m3u8",DEFAULT=NO
+#EXT-X-STREAM-INF:BANDWIDTH=100,SUBTITLES="subs"
+mlhls://h/v1
+"""
+    out = fcup.rewrite_master(master, "mlhls://h/v1", None,
+                              sub_map={"https://tt/szh.m3u8": "subs-1.m3u8"})
+    assert 'URI="subs-1.m3u8"' in out
+    assert 'URI="https://tt/sen.m3u8"' in out  # unmapped stays https
+
+
 def test_rewrite_master_marks_default_subtitle():
     master = """#EXTM3U
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="繁中",LANGUAGE="zh-TW",URI="https://tt/szh.m3u8",DEFAULT=NO

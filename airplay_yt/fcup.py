@@ -216,12 +216,13 @@ def expand_condensed(text):
     return "\n".join(out)
 
 
-def rewrite_master(master_text, video_uri, audio_uri, default_sub=None):
+def rewrite_master(master_text, video_uri, audio_uri, default_sub=None,
+                   sub_map=None):
     """Rewrite the delivered master playlist to point at our local expanded
     files, keeping all attributes (BANDWIDTH/CODECS/SUBTITLES) so ffmpeg
     associates the renditions with the video variant. TYPE=SUBTITLES
-    renditions keep their original https:// URIs — timedtext playlists
-    are fetchable directly. Other variants/renditions are dropped —
+    renditions keep their original https:// URIs unless sub_map maps them
+    to a local playlist file. Other variants/renditions are dropped —
     their mlhls:// URIs are dead."""
     out = []
     lines = master_text.split("\n")
@@ -248,7 +249,9 @@ def rewrite_master(master_text, video_uri, audio_uri, default_sub=None):
                     line = _set_attr(line, "DEFAULT",
                                      "YES" if attrs.get("URI") == default_sub
                                      else "NO")
-                out.append(line)  # keep https:// timedtext URI as-is
+                if sub_map and attrs.get("URI") in sub_map:
+                    line = _set_attr(line, "URI", sub_map[attrs["URI"]])
+                out.append(line)
             elif audio_uri and f'URI="{audio_uri}"' in line:
                 out.append(line.replace(
                     f'URI="{audio_uri}"', 'URI="audio.m3u8"'))
