@@ -171,6 +171,9 @@ class Session:
             p["master"], p["want"]["video"], p["want"].get("audio"),
             default_sub=pref["uri"] if pref else None))
         self._fcup_pending = None
+        total = sum(float(m.group(1)) for m in
+                    re.finditer(r"#EXTINF:([\d.]+)", video_text))
+        log.info("item duration: %.1fs uuid=%s", total, self.uuid)
         self.player.play(f"{self.hls_base}master.m3u8", p["start"])
 
     # -- /play ----------------------------------------------------------
@@ -208,6 +211,8 @@ class Session:
         pos = st.get("position") or 0
         dur = st.get("duration") or 0
         if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
+            log.info("item ended (pos=%.2f dur=%.2f eof=%s) — "
+                     "disconnecting playback-info", pos, dur, st.get("eof"))
             self.player.stop()
             return None   # ended → close the connection (UxPlay behaviour)
         info = {
