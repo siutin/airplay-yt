@@ -192,6 +192,7 @@ class MpvPlayer:
                 "position": self._ipc("get_property", "time-pos").get("data"),
                 "duration": self._ipc("get_property", "duration").get("data"),
                 "paused": self._ipc("get_property", "pause").get("data"),
+                "eof": self._ipc("get_property", "eof-reached").get("data"),
                 "title": self._ipc("get_property", "media-title").get("data"),
             }
         except OSError:

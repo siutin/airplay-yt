@@ -199,18 +199,21 @@ class Session:
 
     # -- transport ------------------------------------------------------
     def playback_info_xml(self):
+        """XML body for GET /playback-info; None means the item finished —
+        the handler then disconnects (UxPlay's cue for the phone to
+        advance its queue)."""
         st = self.player.status()
         if st is None:
             return b""    # like UxPlay: "playback_info not available"
         pos = st.get("position") or 0
         dur = st.get("duration") or 0
-        ended = dur > 0 and pos >= dur - 0.05
+        if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
+            self.player.stop()
+            return None   # ended → close the connection (UxPlay behaviour)
         info = {
             "duration": float(dur),
             "position": float(pos),
-            # keep rate=1 at end-of-item — AVPlayer does, and the phone
-            # needs it to advance the playback queue
-            "rate": 1.0 if ended else (0.0 if st.get("paused") else 1.0),
+            "rate": 0.0 if st.get("paused") else 1.0,
             "readyToPlay": 1,
             "playbackBufferEmpty": 0,
             "playbackBufferFull": 1,
@@ -308,7 +311,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/playback-info":
-            return self._ok(self.session.playback_info_xml())
+            xml = self.session.playback_info_xml()
+            if xml is None:
+                # item finished: UxPlay answers the next poll with a
+                # disconnect — the cue for the client to advance its queue
+                self.send_response(200)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
+            return self._ok(xml)
         if path == "/info":
             mac = discovery._device_id()
             fmt = plistlib.FMT_BINARY if \

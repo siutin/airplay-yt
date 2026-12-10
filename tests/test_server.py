@@ -161,3 +161,14 @@ def test_playback_info_empty_when_idle():
     session.player = unittest.mock.Mock()
     session.player.status.return_value = None
     assert session.playback_info_xml() == b""
+
+
+def test_playback_info_eof_disconnects():
+    """At item end UxPlay answers the poll by closing the connection —
+    the client's cue to advance its queue — and resets the player."""
+    session = Session.__new__(Session)
+    session.player = unittest.mock.Mock()
+    session.player.status.return_value = {
+        "position": 10.0, "duration": 10.0, "paused": False, "eof": True}
+    assert session.playback_info_xml() is None
+    session.player.stop.assert_called_once()
