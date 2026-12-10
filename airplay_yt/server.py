@@ -221,6 +221,8 @@ class Session:
                      "disconnecting playback-info", pos, dur, st.get("eof"))
             self.player.stop()
             return None   # ended → close the connection (UxPlay behaviour)
+        log.debug("playback-info: pos=%.2f dur=%.2f paused=%s eof=%s",
+                  pos, dur, st.get("paused"), st.get("eof"))
         info = {
             "duration": float(dur),
             "position": float(pos),
