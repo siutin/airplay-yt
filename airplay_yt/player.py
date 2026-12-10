@@ -98,6 +98,9 @@ class MpvPlayer:
             pass
         argv = [
             "mpv", "--idle=yes", *self._window_args(),
+            # keep the window (and its screen) alive between queue items —
+            # otherwise it closes at every stop/item end and reopens
+            "--force-window=immediate",
             f"--input-ipc-server={self.sock}",
             "--ytdl-format=bestvideo[height<=?1080]+bestaudio/best",
             # HLS is per-segment HTTPS requests — cache aggressively so
