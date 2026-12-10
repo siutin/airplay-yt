@@ -651,6 +651,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         body = self._body()  # drain or leftover bytes parse as next request
         log.debug("%s %s body=%dB", self.command, self.path, len(body))
+        self._rtsp_reply()
+
+    def _rtsp_reply(self):
         self.send_response(200)
         self.send_header("Public", "SETUP, RECORD, FLUSH, TEARDOWN, "
                                    "OPTIONS, GET_PARAMETER, SET_PARAMETER")
@@ -661,6 +664,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Audio-Latency", "11025")
             self.send_header("Audio-Jack-Status",
                              "connected; type=analog")
+        if self.command == "TEARDOWN":
+            self.send_header("Connection", "close")
         cseq = self.headers.get("CSeq")
         if cseq:
             self.send_header("CSeq", cseq)
@@ -748,7 +753,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(out)
 
     def do_TEARDOWN(self):
-        self.do_OPTIONS()
+        body = self._body()
+        log.debug("%s %s body=%dB %s", self.command, self.path,
+                  len(body), body.hex()[:96])
+        # UxPlay raop_handler_teardown: the body is a plist with a
+        # "streams" array of {"type": 96|110} entries. Type 96 is the
+        # audio RTP stream — the phone tears it down mid-session ~2s in
+        # (we never consume its audio) — that must NOT stop the video.
+        # Type 110 (mirroring) or a stream-less body ends the session.
+        types = set()
+        try:
+            doc = plistlib.loads(body) if body else {}
+            types = {s.get("type") for s in doc.get("streams", [])}
+        except Exception as e:
+            log.debug("teardown body unparsed: %s", e)
+        self._rtsp_reply()
+        self.close_connection = True  # UxPlay replies Connection: close
+        if 96 in types:
+            log.info("teardown streams=%s — audio stream only, "
+                     "video continues", sorted(t for t in types if t))
+            return
         self.session.teardown()
 
     do_ANNOUNCE = do_RECORD = do_FLUSH = do_OPTIONS

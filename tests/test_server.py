@@ -75,6 +75,23 @@ def test_teardown_quits_player():
     httpd.shutdown()
 
 
+def test_teardown_audio_stream_keeps_player():
+    """A TEARDOWN naming only stream type 96 (audio) must not end the
+    video — the phone tears down its audio RTP stream mid-session
+    because we never consume it (UxPlay raop_handler_teardown)."""
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    c = _conn(httpd)
+    body = plistlib.dumps({"streams": [{"type": 96, "streamID": 7}]})
+    c.request("TEARDOWN", "rtsp://10.0.1.46/1", body=body)
+    r = c.getresponse()
+    assert r.status == 200
+    r.read()
+    __import__("time").sleep(0.2)
+    session.teardown.assert_not_called()
+    httpd.shutdown()
+
+
 def test_playback_info_plist_shape():
     session = unittest.mock.Mock(spec=Session)
     session.playback_info_xml = unittest.mock.Mock(
