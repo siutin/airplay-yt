@@ -145,6 +145,16 @@ class MpvPlayer:
         except OSError:
             return {"error": "not running"}
 
+    def quit(self):
+        """Shut mpv down entirely — window included. ensure() respawns
+        it on the next play()."""
+        if self.running():
+            try:
+                self._ipc("quit")
+            except OSError:
+                pass
+        self.proc = None
+
     # -- transport controls --------------------------------------------
     def pause(self, paused):
         if not self.running():

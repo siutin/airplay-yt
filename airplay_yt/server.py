@@ -176,6 +176,12 @@ class Session:
         log.info("item duration: %.1fs uuid=%s", total, self.uuid)
         self.player.play(f"{self.hls_base}master.m3u8", p["start"])
 
+    def teardown(self):
+        """Cast session over — drop pending fetches and close mpv so its
+        window disappears too (it respawns on the next cast)."""
+        self._fcup_pending = None
+        self.player.quit()
+
     # -- /play ----------------------------------------------------------
     def handle_play(self, headers, body):
         self.apple_session_id = headers.get("x-apple-session-id")
@@ -660,7 +666,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
-    do_ANNOUNCE = do_RECORD = do_FLUSH = do_TEARDOWN = do_OPTIONS
+    def do_TEARDOWN(self):
+        self.do_OPTIONS()
+        self.session.teardown()
+
+    do_ANNOUNCE = do_RECORD = do_FLUSH = do_OPTIONS
 
 
 def run(port=7000, player_cfg=None, on_player_quit=None, sub_langs=()):

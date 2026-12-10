@@ -61,6 +61,19 @@ def test_rate_and_scrub_forward_to_player():
     httpd.shutdown()
 
 
+def test_teardown_quits_player():
+    """TEARDOWN ends the cast session: mpv is quit so its window closes."""
+    session = unittest.mock.Mock(spec=Session)
+    httpd = _server(session)
+    c = _conn(httpd)
+    c.request("TEARDOWN", "rtsp://10.0.1.46/1")
+    r = c.getresponse()
+    assert r.status == 200
+    r.read()
+    session.teardown.assert_called_once()
+    httpd.shutdown()
+
+
 def test_playback_info_plist_shape():
     session = unittest.mock.Mock(spec=Session)
     session.playback_info_xml = unittest.mock.Mock(
