@@ -8,7 +8,7 @@ def test_load_defaults_creates_file(tmp_path):
     cfg = config.load(path)
     assert cfg["player"]["mode"] == "fullscreen"
     with open(path) as f:
-        assert json.load(f)["player"]["screen"] == "2"
+        assert json.load(f)["player"]["screen"] == "HDMI-1"
 
 
 def test_load_merges_user_overrides(tmp_path):
@@ -18,7 +18,7 @@ def test_load_merges_user_overrides(tmp_path):
     cfg = config.load(path)
     assert cfg["player"]["mode"] == "windowed"
     assert cfg["player"]["window_scale"] == 3
-    assert cfg["player"]["screen"] == "2"  # default kept
+    assert cfg["player"]["screen"] == "HDMI-1"  # default kept
 
 
 def test_load_bad_json_falls_back(tmp_path):

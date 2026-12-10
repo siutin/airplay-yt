@@ -89,6 +89,23 @@ def test_window_modes(tmp_path, monkeypatch):
     assert "--geometry" not in " ".join(argv)
 
 
+def test_window_screen_by_name(tmp_path, monkeypatch):
+    """Output names route to --fs-screen-name/--screen-name; indices and
+    keywords keep --fs-screen/--screen."""
+    argv = _launch_argv(tmp_path, monkeypatch, mode="fullscreen",
+                        screen="HDMI-1")
+    assert "--fs-screen-name=HDMI-1" in argv
+    assert not any(a.startswith("--fs-screen=") for a in argv)
+
+    argv = _launch_argv(tmp_path, monkeypatch, mode="maximized",
+                        screen="DP-3")
+    assert "--screen-name=DP-3" in argv
+
+    argv = _launch_argv(tmp_path, monkeypatch, mode="fullscreen",
+                        screen="current")
+    assert "--fs-screen=current" in argv
+
+
 def test_play_reuses_live_instance(tmp_path, monkeypatch):
     """When the IPC socket answers, play() must NOT spawn a new mpv —
     it just sends loadfile + seek."""

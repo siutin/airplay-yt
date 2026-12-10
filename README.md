@@ -52,7 +52,7 @@ Or manually:
     {
       "player": {
         "mode": "fullscreen",        // "fullscreen" | "maximized" | "windowed"
-        "screen": "2",               // mpv display index (2 = HDMI-1 = external monitor)
+        "screen": "HDMI-1",          // mpv output name (HDMI-1 = external monitor)
         "window_scale": 2.0,         // windowed: 2x video size
         "window_geometry": null      // windowed: "+X+Y" position (X11)
       },
@@ -61,9 +61,11 @@ Or manually:
       }
     }
 
-`screen` is an index in the compositor's output order — GNOME mutter
-here enumerates `DP-2, DP-3, HDMI-1`, so `2` is the external monitor. (This mpv
-build's `--fs-screen` only takes indices, not output names.)
+`screen` is a Wayland/X11 output name like `HDMI-1` (see `xrandr`, or
+mpv's `display-names` property), passed to `--screen-name`/
+`--fs-screen-name`. Integer indices and the `all`/`current` keywords
+also work — they go to `--screen`/`--fs-screen` — but indices shift
+with the compositor's enumeration order, so names are preferred.
 
 Subtitle renditions in the master are passed through with their real
 `https://` timedtext URIs (no FCUP needed); the first rendition matching

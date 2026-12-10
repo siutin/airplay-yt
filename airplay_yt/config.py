@@ -19,11 +19,11 @@ DEFAULTS = {
     "player": {
         # "fullscreen" | "maximized" | "windowed"
         "mode": "fullscreen",
-        # mpv --screen/--fs-screen: display index in compositor
-        # enumeration order ("2" = HDMI-1 = the external monitor on this machine;
-        # GNOME mutter order: DP-2, DP-3, HDMI-1). This mpv build does
-        # not accept output names, only indices 0-32 / all / current.
-        "screen": "2",
+        # mpv output selection: a Wayland/X11 output name like "HDMI-1"
+        # (see `mpv --fs-screen-name`, `xrandr`, or GNOME Settings) is
+        # preferred — indices shift with enumeration order. Integers and
+        # "all"/"current" are passed to --screen/--fs-screen instead.
+        "screen": "HDMI-1",
         # windowed mode only: --window-scale (2.0 = 2x video size)
         "window_scale": 2.0,
         # windowed mode only: --geometry "+X+Y" or "WxH+X+Y" (X11)

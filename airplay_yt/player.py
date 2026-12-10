@@ -15,7 +15,7 @@ import time
 log = logging.getLogger("airplay-yt")
 
 SOCK = "/tmp/airplay-yt-mpv.sock"
-FS_SCREEN = "2"  # mpv fs-screen index for external monitor on this machine
+FS_SCREEN = "HDMI-1"  # mpv fs-screen-name: external monitor on this machine
 
 
 class MpvPlayer:
@@ -32,15 +32,25 @@ class MpvPlayer:
         self.proc = None
         self.on_quit = None  # called after window state is captured
 
+    def _screen_arg(self, index_flag, name_flag):
+        """--screen/--fs-screen take an index or keyword (all|current);
+        output names like "HDMI-1" go to --screen-name/--fs-screen-name."""
+        s = str(self.cfg["screen"])
+        flag = index_flag if s in ("all", "current", "default") or \
+            s.lstrip("-").isdigit() else name_flag
+        return f"--{flag}={s}"
+
     def _window_args(self):
         """mpv argv fragment for the configured window mode."""
         mode = self.cfg["mode"]
         if mode == "fullscreen":
-            return ["--fullscreen", f"--fs-screen={self.cfg['screen']}"]
+            return ["--fullscreen",
+                    self._screen_arg("fs-screen", "fs-screen-name")]
         if mode == "maximized":
-            return ["--window-maximized", f"--screen={self.cfg['screen']}"]
+            return ["--window-maximized",
+                    self._screen_arg("screen", "screen-name")]
         if mode == "windowed":
-            argv = [f"--screen={self.cfg['screen']}",
+            argv = [self._screen_arg("screen", "screen-name"),
                     f"--window-scale={self.cfg['window_scale']}"]
             if self.cfg["window_geometry"]:
                 argv.append(f"--geometry={self.cfg['window_geometry']}")
