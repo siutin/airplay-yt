@@ -143,7 +143,11 @@ class Session:
                 # urljoin won't resolve refs on unknown schemes like mlhls://
                 full = rel if "://" in rel else base + rel
                 p["want"][kind] = full
-                self._fcup_request(full)
+            # one outstanding event request at a time — back-to-back POSTs
+            # on the reverse channel get dropped by the phone (seen live:
+            # a video/audio pair lost the first request, stalling the item)
+            if p["want"]:
+                self._fcup_request(next(iter(p["want"].values())))
             # Subtitle renditions are real https:// URLs (timedtext
             # playlists) — mpv fetches them directly, no FCUP needed.
             for sub in fcup.pick_subtitles(p["master"]):
@@ -157,7 +161,10 @@ class Session:
             log.info("fcup resp for unexpected url %s", url)
             return
         p["got"][kind] = data
-        if set(p["want"]) == set(p["got"]):
+        outstanding = [u for k, u in p["want"].items() if k not in p["got"]]
+        if outstanding:
+            self._fcup_request(outstanding[0])
+        else:
             self._fcup_finish()
 
     def _fcup_finish(self):

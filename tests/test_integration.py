@@ -71,9 +71,12 @@ mlhls://h/itag/229/mediadata.m3u8
     s = _mk_session()
     _play(s)
     s.fcup_deliver(1, "mlhls://h/master.m3u8", master)
-    # requests: master + video + audio only — subs are NOT FCUP-fetched
-    assert s.reverse_sock.sendall.call_count == 3
+    # requests go out one at a time: master + video so far —
+    # subs are NOT FCUP-fetched
+    assert s.reverse_sock.sendall.call_count == 2
     s.fcup_deliver(2, "mlhls://h/itag/229/mediadata.m3u8", media)
+    # audio is requested once the video response lands
+    assert s.reverse_sock.sendall.call_count == 3
     s.fcup_deliver(3, "mlhls://h/au/a.m3u8", media)
     assert 'URI="https://tt/subs-en.m3u8"' in dumped["master.m3u8"]
     assert 'SUBTITLES="subs"' in dumped["master.m3u8"]
