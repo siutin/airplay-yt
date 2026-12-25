@@ -453,6 +453,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.session._ended_signal = False
                     self._close_other_connections()
                 return
+            # INFO-level so we can see exactly what the phone was told —
+            # needed to diagnose the phone-side session drops
+            if xml:
+                info = plistlib.loads(xml)
+                log.info("playback-info -> pos=%.2f dur=%.2f rate=%s",
+                         info.get("position", -1), info.get("duration", -1),
+                         info.get("rate"))
+            else:
+                log.info("playback-info -> empty (not available)")
             return self._ok(xml)
         if path == "/info":
             mac = discovery._device_id()
