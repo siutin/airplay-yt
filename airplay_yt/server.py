@@ -37,6 +37,10 @@ class Session:
     _ended_signal = False  # True once, on the ended transition itself
     _playing_url = None    # url mpv should have loaded for the current item
     _item_new = False      # current item not yet confirmed playing in mpv
+    _refresh_urls = []
+    _refresh_ids = {}
+    _refresh_stop = None
+    _rev_lock = threading.Lock()
 
     def __init__(self, player_cfg=None, on_player_quit=None,
                  sub_langs=(), service_port=0):
@@ -50,6 +54,10 @@ class Session:
         self.uuid = None
         self.fcup_id = 0
         self._fcup_pending = None         # active mlhls fetch state
+        self._refresh_urls = []           # mlhls urls re-requested while playing
+        self._refresh_ids = {}            # request_id -> url, deliveries to drain
+        self._refresh_stop = threading.Event()
+        self._rev_lock = threading.Lock()
         self.udp_socks = []               # keep-alive sockets for reported ports
         os.makedirs(HLS_DIR, exist_ok=True)
         # ffmpeg refuses https:// segments inside a file:// playlist
@@ -151,12 +159,55 @@ class Session:
         self.fcup_id += 1
         req = fcup.http_event_request(
             url, self.fcup_id, self.apple_session_id)
-        self.reverse_sock.sendall(req)
+        with self._rev_lock:
+            self.reverse_sock.sendall(req)
         self._fcup_pending["requests"][self.fcup_id] = url
         log.debug("fcup req id=%d %s", self.fcup_id, url)
 
+    def _start_fcup_refresh(self, urls):
+        """UxPlay keeps the reverse channel busy the whole session: its HLS
+        pipeline re-fetches the media playlists every couple of seconds. We
+        go silent after the initial fetch — and the phone closes the reverse
+        channel ~3s later, killing the session. Mimic UxPlay: re-request the
+        item's mlhls urls on a timer; the responses are drained, not used
+        (our staged playlists are static VOD)."""
+        if self._refresh_stop:
+            self._refresh_stop.set()
+        self._refresh_urls = list(urls)
+        self._refresh_stop = threading.Event()
+        stop = self._refresh_stop
+
+        def loop():
+            i = 0
+            while not stop.wait(1.0):
+                # an in-flight item fetch owns the channel — skip the tick
+                if self._fcup_pending is not None:
+                    continue
+                sock = self.reverse_sock
+                if sock is None or not self._refresh_urls:
+                    continue
+                url = self._refresh_urls[i % len(self._refresh_urls)]
+                i += 1
+                try:
+                    self.fcup_id += 1
+                    req = fcup.http_event_request(
+                        url, self.fcup_id, self.apple_session_id)
+                    with self._rev_lock:
+                        sock.sendall(req)
+                    self._refresh_ids[self.fcup_id] = url
+                    log.debug("fcup refresh req id=%d %s", self.fcup_id, url)
+                except OSError:
+                    log.debug("fcup refresh: reverse channel gone")
+                    return
+
+        threading.Thread(target=loop, daemon=True).start()
+
     def fcup_deliver(self, request_id, url, data):
         """POST /action arrived with a playlist body -> drive next step."""
+        if request_id in self._refresh_ids:
+            url = self._refresh_ids.pop(request_id)
+            log.debug("fcup refresh resp %s -> %dB", url, len(data))
+            return
         p = self._fcup_pending
         if not p:
             log.info("fcup resp with no pending play (url=%s)", url)
@@ -227,11 +278,15 @@ class Session:
         self._playing_url = f"{self.hls_base}master.m3u8"
         self._fcup_pending = None
         self.player.play(self._playing_url, p["start"])
+        self._start_fcup_refresh([p["location"], *p["want"].values()])
 
     def teardown(self):
         """Cast session over — drop pending fetches and close mpv so its
         window disappears too (it respawns on the next cast)."""
         self._fcup_pending = None
+        self._refresh_urls = []
+        if self._refresh_stop:
+            self._refresh_stop.set()
         self._ended = False
         self._playing_url = None
         self._timing_running = False   # stop the NTP polling thread
@@ -246,6 +301,7 @@ class Session:
         self.uuid = doc.get("uuid")
         location = doc.get("Content-Location", "")
         start = float(doc.get("Start-Position-Seconds", 0) or 0)
+        self._refresh_urls = []          # stop refreshing the previous item
         proc = doc.get("clientProcName", "?")
         log.info("play: uuid=%s location=%s start=%s proc=%s",
                  self.uuid, location, start, proc)
