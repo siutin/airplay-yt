@@ -589,10 +589,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "model": "AppleTV3,2",
                 "initialVolume": -15.0,
                 "audioLatencies": [
+                    # outputLatencyMicros is a BOOL false in UxPlay's /info
+                    # (plist emitter quirk) — the only field-level diff vs
+                    # our response, and plausibly what tells iOS this
+                    # receiver doesn't want a separate RTP audio stream
+                    # (UxPlay sessions never get SETUP streams=[96]).
                     {"type": 100, "inputLatencyMicros": 0,
-                     "audioType": "default", "outputLatencyMicros": 0},
+                     "audioType": "default", "outputLatencyMicros": False},
                     {"type": 101, "inputLatencyMicros": 0,
-                     "audioType": "default", "outputLatencyMicros": 0},
+                     "audioType": "default", "outputLatencyMicros": False},
                 ],
                 "audioFormats": [
                     {"audioOutputFormats": 67108860, "type": 100,
