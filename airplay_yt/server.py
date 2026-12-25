@@ -35,6 +35,8 @@ class Session:
     _timing_running = False
     _ended = False         # current queue item finished (until next /play)
     _ended_signal = False  # True once, on the ended transition itself
+    _playing_url = None    # url mpv should have loaded for the current item
+    _item_new = False      # current item not yet confirmed playing in mpv
 
     def __init__(self, player_cfg=None, on_player_quit=None,
                  sub_langs=()):
@@ -184,17 +186,21 @@ class Session:
         _dump("master.m3u8", fcup.rewrite_master(
             p["master"], p["want"]["video"], p["want"].get("audio"),
             default_sub=pref["uri"] if pref else None, sub_map=sub_map))
-        self._fcup_pending = None
         total = sum(float(m.group(1)) for m in
                     re.finditer(r"#EXTINF:([\d.]+)", video_text))
         log.info("item duration: %.1fs uuid=%s", total, self.uuid)
-        self.player.play(f"{self.hls_base}master.m3u8", p["start"])
+        # set the expected path before clearing pending — a poll landing in
+        # between must see "not available", not the old file's stale stats
+        self._playing_url = f"{self.hls_base}master.m3u8"
+        self._fcup_pending = None
+        self.player.play(self._playing_url, p["start"])
 
     def teardown(self):
         """Cast session over — drop pending fetches and close mpv so its
         window disappears too (it respawns on the next cast)."""
         self._fcup_pending = None
         self._ended = False
+        self._playing_url = None
         self._timing_running = False   # stop the NTP polling thread
         self.player.quit()
 
@@ -202,6 +208,7 @@ class Session:
     def handle_play(self, headers, body):
         self.apple_session_id = headers.get("x-apple-session-id")
         self._ended = False              # next queue item arrived
+        self._item_new = True            # stale mpv stats until it loads
         doc = plistlib.loads(body)
         self.uuid = doc.get("uuid")
         location = doc.get("Content-Location", "")
@@ -212,6 +219,7 @@ class Session:
         log.debug("play plist: %s", {k: (str(v)[:80]) for k, v in doc.items()})
 
         if location.startswith(("http://", "https://")):
+            self._playing_url = location
             self.player.play(location, start)
             return
 
@@ -232,16 +240,35 @@ class Session:
             # UxPlay reports duration=-1 until the next /play — every poll
             # gets a disconnect, not just the first one.
             return None
+        # While the next item is being fetched — or mpv hasn't finished
+        # swapping the old file out — status still describes the PREVIOUS
+        # item. Reporting its pos=dur makes the phone read a brand-new
+        # item as already-ended and drop the session (seen live: phone
+        # stopped polling ~1s after /play while mpv played on). Answer
+        # "not available" like UxPlay does until the new file is loaded.
+        if self._fcup_pending is not None:
+            return b""
         st = self.player.status()
         if st is None:
             return b""    # like UxPlay: "playback_info not available"
+        if self._playing_url is None:
+            # reattached to an mpv we didn't start — adopt its file
+            self._playing_url = st.get("path")
+        elif st.get("path") != self._playing_url:
+            return b""    # mpv still holds the previous item
         pos = st.get("position") or 0
         dur = st.get("duration") or 0
-        # _fcup_pending: the next item is already on its way — any eof in
-        # mpv belongs to the PREVIOUS file. Disconnecting here would kill
-        # the reverse channel mid-fetch (seen live: item never started).
-        if (st.get("eof") or (dur > 0 and pos >= dur - 0.05)) \
-                and self._fcup_pending is None:
+        if self._item_new:
+            # The current item just started — an eof/pos-at-end reading can
+            # only be the previous file's stale stats (mpv takes a moment
+            # to swap demux state; the localhost master.m3u8 URL doesn't
+            # change between items, so `path` can't tell them apart).
+            # Report "not available" until one healthy reading proves the
+            # new file is loaded.
+            if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
+                return b""
+            self._item_new = False
+        if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
             log.info("item ended (pos=%.2f dur=%.2f eof=%s) — "
                      "disconnecting playback-info", pos, dur, st.get("eof"))
             self._ended = True

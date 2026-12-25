@@ -217,19 +217,72 @@ def test_playback_info_eof_disconnects():
 
 def test_playback_info_ignores_stale_eof_during_fetch():
     """A /play for the next item starts an FCUP fetch; while it runs mpv
-    still reports the OLD file's eof. That must not mark the item ended —
-    disconnecting would kill the reverse channel mid-fetch and the item
-    would never start (seen live 2026-12-25)."""
+    still reports the OLD file's stats. Answering pos=dur makes the phone
+    read the new item as already-ended and drop the session (seen live
+    2026-12-25: phone stopped polling ~1s after /play while mpv played
+    on) — answer "not available" until the new file is loaded."""
+    session = Session.__new__(Session)
+    session.player = unittest.mock.Mock()
+    session._fcup_pending = {"requests": {}, "want": {}, "got": {}}
+    assert session.playback_info_xml() == b""
+    session.player.status.assert_not_called()
+    assert session._ended is False
+
+
+def test_playback_info_ignores_stale_stats_for_new_item():
+    """After a /play, eof/pos-at-end readings are the PREVIOUS item's
+    stale stats — mpv serves the same localhost master.m3u8 URL for
+    every item so `path` can't tell files apart. Suppress them until one
+    healthy reading confirms the new file is loaded (seen live: phone
+    dropped the session ~1s after /play while mpv played on)."""
+    session = Session.__new__(Session)
+    session.player = unittest.mock.Mock()
+    session._playing_url = "http://127.0.0.1:9999/master.m3u8"
+    session._item_new = True
+    session.player.status.return_value = {
+        "path": "http://127.0.0.1:9999/master.m3u8",   # same url, old file
+        "position": 167.65, "duration": 167.63,
+        "paused": False, "eof": True}
+    assert session.playback_info_xml() == b""   # stale eof — "not available"
+    assert session._ended is False
+    assert session._item_new is True            # still unconfirmed
+    # first healthy reading proves the new file is loaded — normal
+    # reporting (and EOF detection) resumes from here
+    session.player.status.return_value = {
+        "path": "http://127.0.0.1:9999/master.m3u8",
+        "position": 1.0, "duration": 252.5, "paused": False, "eof": False}
+    xml = session.playback_info_xml()
+    assert b"<real>252.5</real>" in xml
+    assert session._item_new is False
+    assert session._ended is False
+
+
+def test_playback_info_ignores_stale_path_after_fetch():
+    """mpv still holds the previous item's file — same stale-status risk,
+    caught by path mismatch."""
+    session = Session.__new__(Session)
+    session.player = unittest.mock.Mock()
+    session._playing_url = "http://127.0.0.1:9999/master.m3u8"
+    session.player.status.return_value = {
+        "path": "http://127.0.0.1:9998/master.m3u8",
+        "position": 167.65, "duration": 167.63,
+        "paused": False, "eof": True}
+    assert session.playback_info_xml() == b""
+    assert session._ended is False
+
+
+def test_playback_info_adopts_path_when_reattached():
+    """Service restarted mid-cast: mpv is playing a file this Session
+    never loadfile'd. Adopt whatever path mpv reports so EOF detection
+    still works for the reattached session."""
     session = Session.__new__(Session)
     session.player = unittest.mock.Mock()
     session.player.status.return_value = {
-        "position": 167.65, "duration": 167.63,
-        "paused": False, "eof": True}
-    session._fcup_pending = {"requests": {}, "want": {}, "got": {}}
-    xml = session.playback_info_xml()
-    assert xml is not None          # no disconnect
-    assert session._ended is False
-    session.player.stop.assert_not_called()
+        "path": "http://127.0.0.1:9999/master.m3u8",
+        "position": 10.0, "duration": 10.0, "paused": False, "eof": True}
+    assert session.playback_info_xml() is None   # eof → disconnect
+    assert session._ended is True
+    assert session._playing_url == "http://127.0.0.1:9999/master.m3u8"
 
 
 def test_play_clears_ended_state():
@@ -242,6 +295,8 @@ def test_play_clears_ended_state():
                           fmt=plistlib.FMT_BINARY)
     session.handle_play({"x-apple-session-id": "s1"}, body)
     assert session._ended is False
+    assert session._item_new is True
+    assert session._playing_url == "https://x/v.m3u8"
 
 
 def test_strip_range_param():

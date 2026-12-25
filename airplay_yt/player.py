@@ -199,9 +199,11 @@ class MpvPlayer:
         if not self.running():
             return None
         try:
-            if not self._ipc("get_property", "path").get("data"):
+            path = self._ipc("get_property", "path").get("data")
+            if not path:
                 return None    # idle — no file loaded
             return {
+                "path": path,
                 "position": self._ipc("get_property", "time-pos").get("data"),
                 "duration": self._ipc("get_property", "duration").get("data"),
                 "paused": self._ipc("get_property", "pause").get("data"),
