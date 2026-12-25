@@ -21,7 +21,7 @@ UxPlay-derived binaries — see NOTICE).
 
 - Runs as systemd user service `airplay-yt.service`
   (unit: `contrib/airplay-yt.service`, installed to
-  `~/.config/systemd/user/`); currently runs with `-v` (DEBUG logging).
+  `~/.config/systemd/user/`);
 - Logs: `journalctl --user -u airplay-yt -f`
 - User config: `~/.config/airplay-yt/config.json`
 - Local HLS staging dir: `/tmp/airplay-yt-hls`
