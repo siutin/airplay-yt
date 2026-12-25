@@ -107,6 +107,21 @@ class Session:
             except OSError:
                 pass
         self.reverse_sock = sock
+        # drain the channel: the phone writes PTTH responses / event data
+        # here that we never consume — log it and keep the window open
+        threading.Thread(target=self._drain_reverse, args=(sock,),
+                         daemon=True).start()
+
+    def _drain_reverse(self, sock):
+        try:
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                log.info("reverse channel <- %dB: %r", len(data), data[:160])
+        except OSError:
+            pass
+        log.info("reverse channel closed by phone")
 
     # -- FCUP playlist fetch state machine -------------------------------
     # POST /event goes out on the reverse channel; each POST /action on the
@@ -390,6 +405,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def finish(self):
         type(self).live.discard(self)
+        log.debug("connection from %s:%d closed",
+                  self.client_address[0], self.client_address[1])
         super().finish()
 
     # -- helpers --------------------------------------------------------
