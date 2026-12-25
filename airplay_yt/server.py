@@ -256,18 +256,23 @@ class Session:
             self._playing_url = st.get("path")
         elif st.get("path") != self._playing_url:
             return b""    # mpv still holds the previous item
-        pos = st.get("position") or 0
+        pos = st.get("position")
         dur = st.get("duration") or 0
         if self._item_new:
-            # The current item just started — an eof/pos-at-end reading can
-            # only be the previous file's stale stats (mpv takes a moment
-            # to swap demux state; the localhost master.m3u8 URL doesn't
-            # change between items, so `path` can't tell them apart).
-            # Report "not available" until one healthy reading proves the
-            # new file is loaded.
-            if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
+            # The current item just started — an eof/pos-at-end reading
+            # can only be the previous file's stale stats, and empty
+            # pos/dur readings mean mpv is still demuxing (mpv serves the
+            # same localhost master.m3u8 URL for every item, so `path`
+            # can't tell them apart). UxPlay reports "not available"
+            # (position=-1) until its renderer is actually playing —
+            # an XML claiming duration=0 or pos-at-end makes the phone
+            # treat the item as broken, kill the session and retry it.
+            if pos is None or dur <= 0 or st.get("eof") \
+                    or pos >= dur - 0.05:
                 return b""
             self._item_new = False
+        if pos is None:
+            return b""    # demux open / mid-seek — position unavailable
         if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
             log.info("item ended (pos=%.2f dur=%.2f eof=%s) — "
                      "disconnecting playback-info", pos, dur, st.get("eof"))

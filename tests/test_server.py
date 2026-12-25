@@ -246,6 +246,14 @@ def test_playback_info_ignores_stale_stats_for_new_item():
     assert session.playback_info_xml() == b""   # stale eof — "not available"
     assert session._ended is False
     assert session._item_new is True            # still unconfirmed
+    # mpv still opening the file: no pos/dur yet — that's "not available"
+    # too; a real XML claiming duration=0 makes the phone retry the item
+    session.player.status.return_value = {
+        "path": "http://127.0.0.1:9999/master.m3u8",
+        "position": None, "duration": None,
+        "paused": False, "eof": False}
+    assert session.playback_info_xml() == b""
+    assert session._item_new is True
     # first healthy reading proves the new file is loaded — normal
     # reporting (and EOF detection) resumes from here
     session.player.status.return_value = {
