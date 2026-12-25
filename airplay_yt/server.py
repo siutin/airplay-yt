@@ -484,6 +484,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         super().finish()
 
     # -- helpers --------------------------------------------------------
+    def send_response(self, code, message=None):
+        """Match UxPlay's httpd wire format: a single
+        "Server: AirTunes/220.68" header and no Date — the stdlib default
+        stamps "Server: BaseHTTP/0.6 Python/…" plus a Date header."""
+        self.log_request(code)
+        self.send_response_only(code, message)
+        self.send_header("Server", "AirTunes/220.68")
+
     def parse_request(self):
         """iOS uses RTSP/1.0 for the RAOP-style endpoints on this same port;
         normalize the version token so the stdlib parser accepts it."""
@@ -501,7 +509,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Server", "AirTunes/220.68")
         cseq = self.headers.get("CSeq")
         if cseq:
             self.send_header("CSeq", cseq)
@@ -815,7 +822,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cseq = self.headers.get("CSeq")
         if cseq:
             self.send_header("CSeq", cseq)
-        self.send_header("Server", "AirTunes/220.68")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
