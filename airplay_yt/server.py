@@ -39,10 +39,11 @@ class Session:
     _item_new = False      # current item not yet confirmed playing in mpv
 
     def __init__(self, player_cfg=None, on_player_quit=None,
-                 sub_langs=()):
+                 sub_langs=(), service_port=0):
         self.player = MpvPlayer(cfg=player_cfg)
         self.player.on_quit = on_player_quit
         self.sub_langs = tuple(sub_langs)
+        self.service_port = service_port  # AirPlay TCP port; NTP UDP source
         self.pairing = Pairing()          # device Ed25519 identity
         self.reverse_sock = None          # socket for POST /event (PTTH)
         self.apple_session_id = None
@@ -64,6 +65,23 @@ class Session:
 
     def bind_udp_port(self):
         return self.bind_udp().getsockname()[1]
+
+    def bind_timing_udp(self):
+        """Timing socket for the RAOP NTP exchange. UxPlay binds this to the
+        service port itself (UDP port == TCP port); iOS answers NTP requests
+        from UxPlay instantly but ignored ours when they came from a random
+        port — likely a sender-port sanity check on the client. Reuse the
+        socket across SETUPs; fall back to a random port if taken."""
+        for s in self.udp_socks:
+            if s.getsockname()[1] == self.service_port:
+                return s
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind(("0.0.0.0", self.service_port))
+        except OSError:
+            s.bind(("0.0.0.0", 0))
+        self.udp_socks.append(s)
+        return s
 
     # -- AirPlay NTP timing ----------------------------------------------
     def start_timing(self, sock, client_ip, client_port):
@@ -798,7 +816,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         resp = {}
         if "ekey" in req or "eiv" in req or "timingPort" in req:
-            tsock = self.session.bind_udp()
+            tsock = self.session.bind_timing_udp()
             resp["timingPort"] = tsock.getsockname()[1]
             resp["eventPort"] = 0
             client_tport = req.get("timingPort", 0)
@@ -852,7 +870,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def run(port=7000, player_cfg=None, on_player_quit=None, sub_langs=()):
     session = Session(player_cfg=player_cfg, on_player_quit=on_player_quit,
-                      sub_langs=sub_langs)
+                      sub_langs=sub_langs, service_port=port)
     Handler.session = session
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
     log.info("airplay-yt listening on :%d", port)
