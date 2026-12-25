@@ -215,6 +215,23 @@ def test_playback_info_eof_disconnects():
     assert session.playback_info_xml() is None
 
 
+def test_playback_info_ignores_stale_eof_during_fetch():
+    """A /play for the next item starts an FCUP fetch; while it runs mpv
+    still reports the OLD file's eof. That must not mark the item ended —
+    disconnecting would kill the reverse channel mid-fetch and the item
+    would never start (seen live 2026-12-25)."""
+    session = Session.__new__(Session)
+    session.player = unittest.mock.Mock()
+    session.player.status.return_value = {
+        "position": 167.65, "duration": 167.63,
+        "paused": False, "eof": True}
+    session._fcup_pending = {"requests": {}, "want": {}, "got": {}}
+    xml = session.playback_info_xml()
+    assert xml is not None          # no disconnect
+    assert session._ended is False
+    session.player.stop.assert_not_called()
+
+
 def test_play_clears_ended_state():
     """A new /play re-arms playback-info after an item ended."""
     session = Session.__new__(Session)

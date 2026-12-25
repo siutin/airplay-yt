@@ -31,6 +31,8 @@ class Session:
     # class-level defaults so tests constructing via __new__ still work
     sub_langs = ()         # preferred subtitle languages, in order
     reverse_sock = None    # socket for POST /event (PTTH)
+    _fcup_pending = None   # active mlhls fetch state
+    _timing_running = False
     _ended = False         # current queue item finished (until next /play)
     _ended_signal = False  # True once, on the ended transition itself
 
@@ -78,7 +80,7 @@ class Session:
         def loop():
             t3_echo = 0
             sock.settimeout(2)
-            while True:
+            while self._timing_running:
                 req = bytearray(32)
                 req[0:4] = b"\x80\xd2\x00\x07"
                 req[8:16] = t3_echo.to_bytes(8, "big")
@@ -193,6 +195,7 @@ class Session:
         window disappears too (it respawns on the next cast)."""
         self._fcup_pending = None
         self._ended = False
+        self._timing_running = False   # stop the NTP polling thread
         self.player.quit()
 
     # -- /play ----------------------------------------------------------
@@ -234,7 +237,11 @@ class Session:
             return b""    # like UxPlay: "playback_info not available"
         pos = st.get("position") or 0
         dur = st.get("duration") or 0
-        if st.get("eof") or (dur > 0 and pos >= dur - 0.05):
+        # _fcup_pending: the next item is already on its way — any eof in
+        # mpv belongs to the PREVIOUS file. Disconnecting here would kill
+        # the reverse channel mid-fetch (seen live: item never started).
+        if (st.get("eof") or (dur > 0 and pos >= dur - 0.05)) \
+                and self._fcup_pending is None:
             log.info("item ended (pos=%.2f dur=%.2f eof=%s) — "
                      "disconnecting playback-info", pos, dur, st.get("eof"))
             self._ended = True
